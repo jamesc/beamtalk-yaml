@@ -10,8 +10,7 @@
 
 TestCase subclass: YamlRepresentableProtocolTest
 
-  testYamlRepresentableIsRegistered =>
-    self assert: (Protocol isProtocol: #YamlRepresentable)
+  testYamlRepresentableIsRegistered => self assert: (Protocol isProtocol: #YamlRepresentable)
 
   testRequiredMethods =>
     methods := Protocol requiredMethods: #YamlRepresentable
@@ -28,5 +27,4 @@ TestCase subclass: YamlRepresentableProtocolTest
     self assert: (YamlUser protocols includes: #YamlRepresentable)
 
   // --- Non-conforming class (no asYaml) ---
-  testYamlPointDoesNotConform =>
-    self deny: (YamlPoint conformsTo: #YamlRepresentable)
+  testYamlPointDoesNotConform => self deny: (YamlPoint conformsTo: #YamlRepresentable)
