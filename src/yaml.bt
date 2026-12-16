@@ -87,8 +87,7 @@ sealed typed Object subclass: Yaml native: yaml_native
   /// nl := $\n asString
   /// (Yaml parseAll: "42" ++ nl ++ "---" ++ nl ++ "43") unwrap   // => #(42, 43)
   /// ```
-  class parseAll: yamlString :: String -> Result(List(YamlValue), Error) =>
-    self delegate
+  class parseAll: yamlString :: String -> Result(List(YamlValue), Error) => self delegate
 
   /// Generate a YAML string from a Beamtalk value (class method).
   ///
