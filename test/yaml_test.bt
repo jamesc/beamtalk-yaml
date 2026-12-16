@@ -126,19 +126,28 @@ TestCase subclass: YamlTest
     self assert: (Yaml prettyPrint: #{"a" => 1}) equals: """a"": 1"
     // Nested structures round-trip through prettyPrint: too
     nested :: Dictionary := (Yaml
-      parse: (Yaml prettyPrint: #{"items" => #(1, 2, 3), "user" => #{"age" => 36}})) unwrap
+      parse: (Yaml prettyPrint: #{"items" => #(1, 2, 3), "user" => #{"age" => 36}})
+    ) unwrap
     self assert: ((nested at: "user") at: "age") equals: 36
     // A list of mappings round-trips (exercises the dash-folding logic)
     points :: List := (Yaml parse: (Yaml prettyPrint: #(#{"x" => 1}, #{"x" => 2}))) unwrap
-    self assert: ((points at: 2) at: "x") equals: 2
+    self
+      assert: ((points at: 2) at: "x")
+      equals: 2
     // A list of lists round-trips too (dash-folding onto a nested "- ", not a key)
     self
       assert: (Yaml parse: (Yaml prettyPrint: #(#(1, 2), #(3, 4)))) unwrap
       equals: #(#(1, 2), #(3, 4))
     // Scalars and empty containers still render inline
-    self assert: (Yaml prettyPrint: 42) equals: "42"
-    self assert: (Yaml prettyPrint: #()) equals: "[]"
-    self assert: (Yaml prettyPrint: #{}) equals: "\{}"
+    self
+      assert: (Yaml prettyPrint: 42)
+      equals: "42"
+    self
+      assert: (Yaml prettyPrint: #())
+      equals: "[]"
+    self
+      assert: (Yaml prettyPrint: #{})
+      equals: "\{}"
 
   // =========================================================================
   // asYaml HOOK
