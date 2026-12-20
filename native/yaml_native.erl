@@ -280,12 +280,12 @@ construct_with_timeout(YamlStr) ->
     Parent = self(),
     Ref = make_ref(),
     {Pid, MRef} = spawn_monitor(fun() ->
-        {ok, _} = timer:kill_after(?PARSE_TIMEOUT_MS + 500),
+        spawn_watchdog(self(), ?PARSE_TIMEOUT_MS + 500),
         Result =
             try
                 {ok, yamerl_constr:string(YamlStr, [{detailed_constr, true}])}
             catch
-                Class:Reason -> {raised, Class, Reason}
+                Class:Reason:Stack -> {raised, Class, Reason, Stack}
             end,
         Parent ! {Ref, Result}
     end),
@@ -293,9 +293,9 @@ construct_with_timeout(YamlStr) ->
         {Ref, {ok, Docs}} ->
             erlang:demonitor(MRef, [flush]),
             Docs;
-        {Ref, {raised, Class, Reason}} ->
+        {Ref, {raised, Class, Reason, Stack}} ->
             erlang:demonitor(MRef, [flush]),
-            erlang:raise(Class, Reason, []);
+            erlang:raise(Class, Reason, Stack);
         {'DOWN', MRef, process, Pid, Reason} ->
             erlang:error({yamerl_crashed, Reason})
     after ?PARSE_TIMEOUT_MS ->
@@ -307,6 +307,19 @@ construct_with_timeout(YamlStr) ->
         end,
         erlang:error(yamerl_timeout)
     end.
+
+%% Kills `Pid` after `Ms` unless it ends first. A process per parse, not
+%% `timer:kill_after/2`, which would queue every parse on the global timer server.
+-spec spawn_watchdog(pid(), non_neg_integer()) -> pid().
+spawn_watchdog(Pid, Ms) ->
+    spawn(fun() ->
+        MRef = erlang:monitor(process, Pid),
+        receive
+            {'DOWN', MRef, process, Pid, _} -> ok
+        after Ms ->
+            exit(Pid, kill)
+        end
+    end).
 
 %% Ensure yamerl is started as an OTP application.
 %%
