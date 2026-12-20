@@ -1,0 +1,53 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// Arbitraries for the property tests (ADR 0163, decision 6: a library's
+/// domain generators live in its own `test/`). `value` builds YAML-representable
+/// data: scalars at the leaves, lists and string-keyed maps above them. The
+/// simplest value is `nil`, so a failing case shrinks toward a small scalar.
+Object subclass: YamlArbitrary
+
+  /// A scalar: null, a boolean, an integer, a float or a short string.
+  class scalar -> Arbitrary(Object) =>
+    Arbitrary oneOf: {
+      Arbitrary constant: nil,
+      Arbitrary boolean,
+      Arbitrary integerFrom: -1000 to: 1000,
+      self float,
+      self text
+    }
+
+  /// A finite float with a short decimal form.
+  class float -> Arbitrary(Float) =>
+    (Arbitrary integerFrom: -100000 to: 100000) map: [:n | n / 100.0]
+
+  /// A short string of printable ASCII.
+  class text -> Arbitrary(Object) =>
+    Arbitrary frequency: {
+      {3, Arbitrary asciiStringMaxSize: 8},
+      {1, Arbitrary elements: self awkwardStrings}
+    }
+
+  /// Strings that a plain scalar would read back as another type, or that
+  /// carry YAML syntax.
+  class awkwardStrings -> List =>
+    #(
+      "", " ", "true", "false", "null", "~", "yes", "no", "0", "1", "-1", "1.5", "1e3", ".inf",
+      ".nan", "0x1F", "a: b", "- a", "# c", "[a]", "\{a: b}", "a, b", "'q'", """q""", "&a", "*a",
+      "!t", "|", ">", "---", "%x", "@x", " lead", "trail "
+    )
+
+  /// A mapping key: a short non-empty ASCII string.
+  class key -> Arbitrary(Object) =>
+    (Arbitrary asciiStringMaxSize: 6) map: [:s | "k" ++ s]
+
+  /// Nested data: scalars, lists of 0 to 3 values, maps of 0 to 3 entries.
+  class value -> Arbitrary(Object) =>
+    Arbitrary
+      recursive: [:inner |
+        Arbitrary oneOf: {
+          Arbitrary listOf: inner maxSize: 3,
+          Arbitrary dictionaryOf: self key to: inner maxSize: 3
+        }
+      ]
+      base: self scalar

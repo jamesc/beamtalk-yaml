@@ -1,0 +1,77 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Property tests (ADR 0163): generate/parse round trip, and parse totality.
+// Generators live in test/fixtures/yaml_arbitrary.bt.
+
+TestCase subclass: YamlPropertyTest
+
+  class propertyCases -> Dictionary =>
+    #{
+      #testRoundTrip => 100,
+      #testRoundTripPretty => 100,
+      #testParseIsTotal => 200,
+      #testParseIsTotalOnYamlish => 200
+    }
+
+  // A parse that never returns would stall the property at its case limit, so
+  // this one is raised above the 2 s native parse timeout.
+  class propertyCaseLimits -> Dictionary =>
+    #{#testParseIsTotal => 5000, #testParseIsTotalOnYamlish => 5000}
+
+  // Counterexamples found by the properties (BT-6459). yamerl loops forever
+  // on these; `parse:` gives up and answers an error.
+  testUnterminatedFlowWithColonIsAnError =>
+    self assert: (Yaml parse: "[:") isError
+    self assert: (Yaml parse: "\{:") isError
+
+  testRoundTrip =>
+    self
+      forAll: YamlArbitrary value
+      check: [:v | self assert: (Yaml parse: (Yaml generate: v)) equals: (Result ok: v)]
+
+  testRoundTripPretty =>
+    self
+      forAll: YamlArbitrary value
+      check: [:v | self assert: (Yaml parse: (Yaml prettyPrint: v)) equals: (Result ok: v)]
+
+  testParseIsTotal =>
+    self
+      forAll: (Arbitrary stringMaxSize: 40)
+      check: [:s |
+        r := Yaml parse: s
+        self assert: (r isOk or: [r isError])
+      ]
+
+  testParseIsTotalOnYamlish =>
+    self
+      forAll: (Arbitrary
+        listOf: (Arbitrary elements: #(
+          "[",
+          "]",
+          "{", "}",
+          ":",
+          "-",
+          "?",
+          "#",
+          "&",
+          "*",
+          "!",
+          "|",
+          ">",
+          """",
+          ",",
+          " ",
+          "a",
+          "1",
+          "---",
+          "null"
+        )
+        )
+        maxSize: 12
+      )
+      check: [:parts |
+        s := parts inject: "" into: [:acc :p | acc ++ p]
+        r := Yaml parse: s
+        self assert: (r isOk or: [r isError])
+      ]
