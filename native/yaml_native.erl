@@ -270,12 +270,17 @@ parse_yaml_string(YamlStr, Selector) ->
 %% `{:` and `- [:`). Run it in a throwaway process and give up after
 %% ?PARSE_TIMEOUT_MS, so `parse:` answers a `Result error:` for any text.
 %% A worker's own exception is re-raised here so callers see it as before.
+%% The cap is a deliberate tradeoff: a valid document that takes longer than
+%% 2 s to parse (huge input, heavily loaded node) answers a `Result error:`.
+%% The worker also kills itself at the deadline, so it cannot outlive a caller
+%% that dies mid-parse.
 -define(PARSE_TIMEOUT_MS, 2000).
 -spec construct_with_timeout(binary()) -> list().
 construct_with_timeout(YamlStr) ->
     Parent = self(),
     Ref = make_ref(),
     {Pid, MRef} = spawn_monitor(fun() ->
+        {ok, _} = timer:kill_after(?PARSE_TIMEOUT_MS + 500),
         Result =
             try
                 {ok, yamerl_constr:string(YamlStr, [{detailed_constr, true}])}

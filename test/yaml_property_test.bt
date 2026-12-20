@@ -7,7 +7,12 @@
 TestCase subclass: YamlPropertyTest
 
   class propertyCases -> Dictionary =>
-    #{#testRoundTrip => 100, #testRoundTripPretty => 100, #testParseIsTotal => 200}
+    #{
+      #testRoundTrip => 100,
+      #testRoundTripPretty => 100,
+      #testParseIsTotal => 200,
+      #testParseIsTotalOnYamlish => 200
+    }
 
   // A parse that never returns would stall the property at its case limit, so
   // this one is raised above the 2 s native parse timeout.
