@@ -242,7 +242,7 @@ parse_yaml_string(YamlStr, Selector) ->
             Err;
         ok ->
             try
-                Docs = yamerl_constr:string(YamlStr, [{detailed_constr, true}]),
+                Docs = construct_with_timeout(YamlStr),
                 {ok, [unwrap_doc(D) || D <- Docs]}
             catch
                 error:#{error := #beamtalk_error{}} = E:_ ->
@@ -264,6 +264,43 @@ parse_yaml_string(YamlStr, Selector) ->
                     ),
                     {error, Error3}
             end
+    end.
+
+%% yamerl never returns on some malformed flow collections (for example `[:`,
+%% `{:` and `- [:`). Run it in a throwaway process and give up after
+%% ?PARSE_TIMEOUT_MS, so `parse:` answers a `Result error:` for any text.
+%% A worker's own exception is re-raised here so callers see it as before.
+-define(PARSE_TIMEOUT_MS, 2000).
+-spec construct_with_timeout(binary()) -> list().
+construct_with_timeout(YamlStr) ->
+    Parent = self(),
+    Ref = make_ref(),
+    {Pid, MRef} = spawn_monitor(fun() ->
+        Result =
+            try
+                {ok, yamerl_constr:string(YamlStr, [{detailed_constr, true}])}
+            catch
+                Class:Reason -> {raised, Class, Reason}
+            end,
+        Parent ! {Ref, Result}
+    end),
+    receive
+        {Ref, {ok, Docs}} ->
+            erlang:demonitor(MRef, [flush]),
+            Docs;
+        {Ref, {raised, Class, Reason}} ->
+            erlang:demonitor(MRef, [flush]),
+            erlang:raise(Class, Reason, []);
+        {'DOWN', MRef, process, Pid, Reason} ->
+            erlang:error({yamerl_crashed, Reason})
+    after ?PARSE_TIMEOUT_MS ->
+        exit(Pid, kill),
+        erlang:demonitor(MRef, [flush]),
+        receive
+            {Ref, _} -> ok
+        after 0 -> ok
+        end,
+        erlang:error(yamerl_timeout)
     end.
 
 %% Ensure yamerl is started as an OTP application.
