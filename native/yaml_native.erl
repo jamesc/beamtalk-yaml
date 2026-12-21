@@ -44,6 +44,8 @@ see beamtalk_json.erl / JsonRepresentable in the core stdlib).
 
 -include_lib("beamtalk_runtime/include/beamtalk.hrl").
 -include_lib("kernel/include/logger.hrl").
+-include_lib("yamerl/include/yamerl_errors.hrl").
+-include_lib("yamerl/include/yamerl_tokens.hrl").
 
 %%% ============================================================================
 %%% Public API
@@ -242,7 +244,7 @@ parse_yaml_string(YamlStr, Selector) ->
             Err;
         ok ->
             try
-                Docs = construct_with_timeout(YamlStr),
+                Docs = construct_with_timeout(YamlStr, Selector),
                 {ok, guard_docs(YamlStr, [unwrap_doc(D) || D <- Docs], Selector)}
             catch
                 throw:{yaml_unsupported, Unsupported} ->
@@ -277,15 +279,15 @@ parse_yaml_string(YamlStr, Selector) ->
 %% The worker also kills itself at the deadline, so it cannot outlive a caller
 %% that dies mid-parse.
 -define(PARSE_TIMEOUT_MS, 2000).
--spec construct_with_timeout(binary()) -> list().
-construct_with_timeout(YamlStr) ->
+-spec construct_with_timeout(binary(), atom()) -> list().
+construct_with_timeout(YamlStr, Selector) ->
     Parent = self(),
     Ref = make_ref(),
     {Pid, MRef} = spawn_monitor(fun() ->
         spawn_watchdog(self(), ?PARSE_TIMEOUT_MS + 500),
         Result =
             try
-                {ok, yamerl_constr:string(YamlStr, [{detailed_constr, true}])}
+                {ok, construct(YamlStr, Selector)}
             catch
                 Class:Reason:Stack -> {raised, Class, Reason, Stack}
             end,
@@ -345,6 +347,160 @@ ensure_yamerl_started(Selector) ->
             Error3 = beamtalk_error:with_details(Error2, #{reason => Reason}),
             {error, Error3}
     end.
+
+%%% ============================================================================
+%%% Internal Functions — Anchors on flow collections
+%%% ============================================================================
+%%%
+%%% yamerl does not attach an anchor to a flow collection that starts on the
+%%% anchor's line (`&x [1, 2]`): it holds the anchor back and attaches it to the
+%%% next scalar, so `*x` answers that scalar. The token stream is corrected on
+%%% its way from yamerl's parser to its constructor: the anchor is handed over
+%%% just before the collection it belongs to, and the late one is dropped.
+%%% yamerl still builds every value.
+%%%
+%%% While yamerl holds an anchor back, a second anchor makes it report
+%%% "multiple anchor properties" (`&x [&y 1]`). That report is wrong for an
+%%% anchor already handed over, so it is ignored.
+
+-spec construct(binary(), atom()) -> list().
+construct(YamlStr, Selector) ->
+    Constr = yamerl_constr:new(string, [{detailed_constr, true}]),
+    Hooked = yamerl_parser:set_token_fun(
+        Constr,
+        anchor_fun(yamerl_parser:get_token_fun(Constr), #{
+            anchors => flow_anchors(YamlStr),
+            %% Positions of the anchors already handed over.
+            moved => #{},
+            %% Position of the latest flow collection.
+            last_flow => {0, 0},
+            selector => Selector
+        })
+    ),
+    try
+        yamerl_constr:last_chunk(Hooked, YamlStr)
+    catch
+        throw:{yamerl_exception, Errors} = Exception:Stack ->
+            %% Set at the end of the stream, so absent when parsing stopped early.
+            case get(yaml_stream_end) of
+                {Constructor, Held} ->
+                    case only_held_anchor_errors(Errors, Held) of
+                        true -> Constructor(get_docs);
+                        false -> erlang:raise(throw, Exception, Stack)
+                    end;
+                undefined ->
+                    erlang:raise(throw, Exception, Stack)
+            end
+    end.
+
+%% `Held` are the anchors handed over that yamerl never released: each explains
+%% one "multiple anchor properties" error, at the next anchor after it.
+only_held_anchor_errors(Errors, Held) ->
+    Positions = lists:sort([
+        {Name, L, C}
+     || #yamerl_parsing_error{type = error, name = Name, line = L, column = C} <- Errors
+    ]),
+    explain(Positions, lists:sort(maps:keys(Held))).
+
+explain([], _Held) ->
+    true;
+explain([{multiple_anchor_properties, L, C} | Errors], [First | Held]) when First < {L, C} ->
+    explain(Errors, Held);
+explain(_Errors, _Held) ->
+    false.
+
+%% Wraps the constructor's token function. It answers `ok` to keep itself, or
+%% `{ok, NewFun}`; an atom is a query (`get_docs`), not a token.
+anchor_fun(Fun, State) ->
+    fun
+        (Query) when is_atom(Query) ->
+            Fun(Query);
+        (#yamerl_collection_start{style = flow, line = L, column = C, kind = Kind} = Token) ->
+            #{anchors := Anchors, moved := Moved} = State,
+            {Fun1, Moved1} =
+                case Anchors of
+                    #{{L, C, Kind} := {Column, Name}} ->
+                        Anchor = #yamerl_anchor{line = L, column = Column, name = Name},
+                        {feed(Fun, Anchor), Moved#{{L, Column} => true}};
+                    _ ->
+                        {Fun, Moved}
+                end,
+            {ok, anchor_fun(feed(Fun1, Token), State#{moved := Moved1, last_flow := {L, C}})};
+        (#yamerl_anchor{line = L, column = C} = Token) ->
+            #{moved := Moved, last_flow := LastFlow, selector := Selector} = State,
+            case Moved of
+                #{{L, C} := true} ->
+                    {ok, anchor_fun(Fun, State#{moved := maps:remove({L, C}, Moved)})};
+                _ when {L, C} < LastFlow ->
+                    %% A late anchor that was not recognised in the source.
+                    unsupported(Selector, <<"anchor on a flow collection">>, L);
+                _ ->
+                    {ok, anchor_fun(feed(Fun, Token), State)}
+            end;
+        (#yamerl_stream_end{} = Token) ->
+            Next = feed(Fun, Token),
+            put(yaml_stream_end, {Next, maps:get(moved, State)}),
+            {ok, anchor_fun(Next, State)};
+        (Token) ->
+            {ok, anchor_fun(feed(Fun, Token), State)}
+    end.
+
+feed(Fun, Token) ->
+    case Fun(Token) of
+        ok -> Fun;
+        {ok, Next} -> Next
+    end.
+
+%% Every `&name [` and `&name {` in the source (a `!tag` may sit between), keyed
+%% by the bracket's line, column and collection kind, as yamerl counts them.
+%% A match inside a string or a comment is harmless: yamerl reports no flow
+%% collection at that position.
+flow_anchors(Source) ->
+    case binary:match(Source, <<"&">>) of
+        nomatch ->
+            #{};
+        _ ->
+            Lines = tuple_to_list(source_lines(Source)),
+            maps:from_list(
+                lists:append([
+                    line_anchors(Text, N, 1, $\s)
+                 || {N, Text} <- lists:enumerate(Lines)
+                ])
+            )
+    end.
+
+line_anchors([$& | Rest], Line, Column, Prev) when
+    Prev =:= $\s;
+    Prev =:= $\t;
+    Prev =:= $[;
+    Prev =:= $\{;
+    Prev =:= $,;
+    Prev =:= $:
+->
+    {Name, After} = lists:splitwith(fun is_anchor_char/1, Rest),
+    AfterColumn = Column + 1 + length(Name),
+    Found =
+        case skip_tags(After, AfterColumn) of
+            {[$[ | _], C} -> [{{Line, C, sequence}, {Column, Name}}];
+            {[$\{ | _], C} -> [{{Line, C, mapping}, {Column, Name}}];
+            _ -> []
+        end,
+    Found ++ line_anchors(After, Line, AfterColumn, $&);
+line_anchors([C | Rest], Line, Column, _Prev) ->
+    line_anchors(Rest, Line, Column + 1, C);
+line_anchors([], _Line, _Column, _Prev) ->
+    [].
+
+is_anchor_char(C) -> not lists:member(C, " \t[]{},").
+
+%% Skips blanks and `!tag` properties, keeping count of the column.
+skip_tags([C | Rest], Column) when C =:= $\s; C =:= $\t ->
+    skip_tags(Rest, Column + 1);
+skip_tags([$! | _] = Text, Column) ->
+    {Tag, Rest} = lists:splitwith(fun(C) -> C =/= $\s andalso C =/= $\t end, Text),
+    skip_tags(Rest, Column + length(Tag));
+skip_tags(Text, Column) ->
+    {Text, Column}.
 
 -doc """
 Unwrap a {yamerl_doc, Node} document wrapper.
@@ -514,13 +670,15 @@ fix_pair(K, V) ->
 source_lines(Source) ->
     Text =
         case unicode:characters_to_list(Source) of
+            %% yamerl does not count a byte order mark as a column.
+            [16#FEFF | L] -> L;
             L when is_list(L) -> L;
             _ -> []
         end,
-    list_to_tuple([
-        string:trim(Line, trailing, "\r")
-     || Line <- string:split(Text, "\n", all)
-    ]).
+    %% yamerl breaks lines at CR LF, LF and a lone CR.
+    Unix = lists:flatten(string:replace(Text, "\r\n", "\n", all)),
+    Broken = lists:flatten(string:replace(Unix, "\r", "\n", all)),
+    list_to_tuple(string:split(Broken, "\n", all)).
 
 guard_root({yamerl_null, _, _, Pres}, Lines, Selector) ->
     %% A null document positioned on a line holding only blanks and a tab:

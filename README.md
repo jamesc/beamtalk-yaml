@@ -74,9 +74,9 @@ Yaml generate: nil                          // => null
 ## Conformance
 
 beamtalk-yaml runs the official [yaml-test-suite](https://github.com/yaml/yaml-test-suite)
-in CI: **322 of 402 cases pass (80%)**, and **none returns a silent wrong value**. A case
+in CI: **323 of 402 cases pass (80%)**, and **none returns a silent wrong value**. A case
 passes when valid input parses to the suite's expected JSON and invalid input is rejected
-with a `Result error:`. The other 80 cases are listed with their outcome in
+with a `Result error:`. The other 79 cases are listed with their outcome in
 [known-failures.txt](test/yaml-test-suite/known-failures.txt), grouped by YAML feature. CI
 compares every case's outcome with that list: it fails if a passing case regresses, if a
 listed case changes outcome or starts passing, and on any wrong value.
@@ -84,7 +84,8 @@ listed case changes outcome or starts passing, and on any wrong value.
 Parsing is done by [yamerl](https://github.com/yakaz/yamerl), which gets a few constructs
 wrong without reporting an error. `Yaml` corrects the ones it can recognise from yamerl's
 output (an alias to an empty anchor, `a: &x` then `b: *x`, is `nil`; the stream `-` is
-`#(nil)`). For the others it raises an `unsupported_construct` error (`e kind`) whose
+`#(nil)`). It also works around yamerl attaching the anchor of a flow collection to the next
+scalar (`a: &x [1, 2]` then `b: *x` is `#(1, 2)`). For the others it raises an `unsupported_construct` error (`e kind`) whose
 `details` name the `feature`, instead of returning a wrong value:
 
 - a folded block scalar (`>`) with a more-indented line directly before a regular line
@@ -92,13 +93,17 @@ output (an alias to an empty anchor, `a: &x` then `b: *x`, is `nil`; the stream 
 - an escaped tab (`\<TAB>`) at the end of a line in a double-quoted scalar
 - a tab before a top-level flow collection
 - a tab on an otherwise blank line before a document marker
+- an anchor on a flow collection that cannot be placed (a `%YAML 1.1` document using a
+  non-ASCII line break)
 
 ### Known gaps
 
 - yamerl accepts 42 invalid inputs (for example invalid escapes, multi-line implicit keys,
-  and some malformed flow collections) and rejects 29 valid ones: tag handles and
+  and some malformed flow collections) and rejects 28 valid ones: tag handles and
   directives (`%TAG`, `!!set`, `!!omap`, `!!binary`), anchors on empty nodes, and explicit
   or empty keys.
+- An alias to an anchor on an empty block node can answer a later node instead of null
+  (`a: &x`, `b: 1`, `c: *x` gives `c => "b"`). No suite case covers it.
 - The constructs above raise an error instead of parsing.
 - YAML tags other than the core schema and anchors with custom tags are not supported.
 
