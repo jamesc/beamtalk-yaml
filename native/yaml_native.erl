@@ -527,7 +527,7 @@ ensure_yamerl_started(Selector) ->
     end.
 
 %%% ============================================================================
-%%% Internal Functions — Anchors on flow collections
+%%% Internal Functions — Anchors on flow collections and empty nodes
 %%% ============================================================================
 %%%
 %%% yamerl does not attach an anchor to a flow collection that starts on the
@@ -537,6 +537,15 @@ ensure_yamerl_started(Selector) ->
 %%% just before the collection it belongs to, and the late one is dropped.
 %%% yamerl still builds every value.
 %%%
+%%% An anchor on an empty node (`a: &x` then `b: 1`) goes the same way. yamerl
+%%% places the empty scalar at the indicator before the anchor (the `:` or `-`),
+%%% so holds the anchor back and attaches it to a later node. When yamerl emits
+%%% an empty scalar with no anchor, the source after it says whether an anchor
+%%% is its own, and that anchor is handed over just before the scalar.
+%%%
+%%% A late anchor that neither rule recognised is recognisable by coming after a
+%%% token that starts later in the text, and raises.
+%%%
 %%% While yamerl holds an anchor back, a second anchor makes it report
 %%% "multiple anchor properties" (`&x [&y 1]`). That report is wrong for an
 %%% anchor already handed over, so it is ignored.
@@ -544,14 +553,23 @@ ensure_yamerl_started(Selector) ->
 -spec construct(binary(), atom()) -> list().
 construct(YamlStr, Selector) ->
     Constr = yamerl_constr:new(string, [{detailed_constr, true}]),
+    %% Only text with an `&` can hold an anchor.
+    Lines =
+        case binary:match(YamlStr, <<"&">>) of
+            nomatch -> {};
+            _ -> source_lines(YamlStr)
+        end,
     Hooked = yamerl_parser:set_token_fun(
         Constr,
         anchor_fun(yamerl_parser:get_token_fun(Constr), #{
-            anchors => flow_anchors(YamlStr),
+            lines => Lines,
+            anchors => flow_anchors(Lines),
             %% Positions of the anchors already handed over.
             moved => #{},
-            %% Position of the latest flow collection.
-            last_flow => {0, 0},
+            %% The furthest position of any token so far.
+            furthest => {0, 0},
+            %% Whether the latest token was an anchor.
+            anchored => false,
             selector => Selector
         })
     ),
@@ -593,35 +611,92 @@ anchor_fun(Fun, State) ->
     fun
         (Query) when is_atom(Query) ->
             Fun(Query);
-        (#yamerl_collection_start{style = flow, line = L, column = C, kind = Kind} = Token) ->
-            #{anchors := Anchors, moved := Moved} = State,
-            {Fun1, Moved1} =
-                case Anchors of
-                    #{{L, C, Kind} := {Column, Name}} ->
-                        Anchor = #yamerl_anchor{line = L, column = Column, name = Name},
-                        {feed(Fun, Anchor), Moved#{{L, Column} => true}};
-                    _ ->
-                        {Fun, Moved}
-                end,
-            {ok, anchor_fun(feed(Fun1, Token), State#{moved := Moved1, last_flow := {L, C}})};
         (#yamerl_anchor{line = L, column = C} = Token) ->
-            #{moved := Moved, last_flow := LastFlow, selector := Selector} = State,
+            #{moved := Moved, furthest := Furthest, selector := Selector} = State,
             case Moved of
                 #{{L, C} := true} ->
                     {ok, anchor_fun(Fun, State#{moved := maps:remove({L, C}, Moved)})};
-                _ when {L, C} < LastFlow ->
+                _ when {L, C} < Furthest ->
                     %% A late anchor that was not recognised in the source.
-                    unsupported(Selector, <<"anchor on a flow collection">>, L);
+                    unsupported(Selector, <<"anchor that cannot be placed">>, L);
                 _ ->
-                    {ok, anchor_fun(feed(Fun, Token), State)}
+                    {ok, anchor_fun(feed(Fun, Token), State#{anchored := true})}
             end;
         (#yamerl_stream_end{} = Token) ->
             Next = feed(Fun, Token),
             put(yaml_stream_end, {Next, maps:get(moved, State)}),
             {ok, anchor_fun(Next, State)};
         (Token) ->
-            {ok, anchor_fun(feed(Fun, Token), State)}
+            {Line, Column} = Position = {element(2, Token), element(3, Token)},
+            {Fun1, State1} =
+                case anchor_for(Token, State) of
+                    {AnchorColumn, AnchorLine, Name} ->
+                        Anchor = #yamerl_anchor{
+                            line = AnchorLine, column = AnchorColumn, name = Name
+                        },
+                        #{moved := Moved} = State,
+                        {feed(Fun, Anchor), State#{
+                            moved := Moved#{{AnchorLine, AnchorColumn} => true}
+                        }};
+                    none ->
+                        {Fun, State}
+                end,
+            #{furthest := Furthest} = State1,
+            {ok,
+                anchor_fun(feed(Fun1, Token), State1#{
+                    furthest := max(Furthest, {Line, Column}), anchored := false
+                })}
     end.
+
+%% The anchor in the source that `Token` should have been given, if any.
+anchor_for(#yamerl_collection_start{style = flow, line = L, column = C, kind = Kind}, State) ->
+    case State of
+        #{anchors := #{{L, C, Kind} := {Column, Name}}} -> {Column, L, Name};
+        _ -> none
+    end;
+anchor_for(
+    #yamerl_scalar{style = flow, substyle = plain, text = "", line = L, column = C},
+    #{anchored := false, lines := Lines}
+) when L =< tuple_size(Lines) ->
+    Text = element(L, Lines),
+    case lists:nthtail(min(C - 1, length(Text)), Text) of
+        [Indicator | Rest] when
+            Indicator =:= $:;
+            Indicator =:= $-;
+            Indicator =:= $?;
+            Indicator =:= $,;
+            Indicator =:= $[;
+            Indicator =:= $\{
+        ->
+            empty_node_anchor(Rest, L, C + 1, Lines);
+        Rest ->
+            empty_node_anchor(Rest, L, C, Lines)
+    end;
+anchor_for(_Token, _State) ->
+    none.
+
+%% `Text` is what follows an empty node's position. Its anchor is the next
+%% thing there (after blanks, comments, line breaks and tags), provided nothing
+%% that could be the anchored node follows on the same line.
+empty_node_anchor([C | Rest], Line, Column, Lines) when C =:= $\s; C =:= $\t ->
+    empty_node_anchor(Rest, Line, Column + 1, Lines);
+empty_node_anchor(Text, Line, _Column, Lines) when Text =:= []; hd(Text) =:= $# ->
+    case Line < tuple_size(Lines) of
+        true -> empty_node_anchor(element(Line + 1, Lines), Line + 1, 1, Lines);
+        false -> none
+    end;
+empty_node_anchor([$! | _] = Text, Line, Column, Lines) ->
+    {Rest, Column1} = skip_tags(Text, Column),
+    empty_node_anchor(Rest, Line, Column1, Lines);
+empty_node_anchor([$& | Rest], Line, Column, _Lines) ->
+    {Name, After} = lists:splitwith(fun is_anchor_char/1, Rest),
+    case skip_tags(After, Column + 1 + length(Name)) of
+        {[], _} -> {Column, Line, Name};
+        {[C | _], _} when C =:= $#; C =:= $,; C =:= $]; C =:= $\}; C =:= $: -> {Column, Line, Name};
+        _ -> none
+    end;
+empty_node_anchor(_Text, _Line, _Column, _Lines) ->
+    none.
 
 feed(Fun, Token) ->
     case Fun(Token) of
@@ -633,19 +708,13 @@ feed(Fun, Token) ->
 %% by the bracket's line, column and collection kind, as yamerl counts them.
 %% A match inside a string or a comment is harmless: yamerl reports no flow
 %% collection at that position.
-flow_anchors(Source) ->
-    case binary:match(Source, <<"&">>) of
-        nomatch ->
-            #{};
-        _ ->
-            Lines = tuple_to_list(source_lines(Source)),
-            maps:from_list(
-                lists:append([
-                    line_anchors(Text, N, 1, $\s)
-                 || {N, Text} <- lists:enumerate(Lines)
-                ])
-            )
-    end.
+flow_anchors(Lines) ->
+    maps:from_list(
+        lists:append([
+            line_anchors(Text, N, 1, $\s)
+         || {N, Text} <- lists:enumerate(tuple_to_list(Lines))
+        ])
+    ).
 
 line_anchors([$& | Rest], Line, Column, Prev) when
     Prev =:= $\s;
@@ -821,27 +890,12 @@ guard_docs(Source, Docs, Selector) ->
         _ ->
             Lines = source_lines(Source),
             lists:foreach(fun(Doc) -> guard_root(Doc, Lines, Selector) end, Docs),
-            [fix_empty_aliases(Doc) || Doc <- Docs]
+            Docs
     end.
 
 %% A node standing for YAML null; `convert_node/2` turns it into `nil`.
 nil_node() ->
     {yamerl_null, yamerl_node_null, "tag:yaml.org,2002:null", []}.
-
-%% `a: &x` then `b: *x` makes yamerl answer the key's own node as the value
-%% of `b` (same line and column as the key). A value can never start where its
-%% key starts, so this is the empty-anchor alias, and its value is null.
-fix_empty_aliases({yamerl_map, Mod, Tag, Pres, Pairs}) ->
-    {yamerl_map, Mod, Tag, Pres, [fix_pair(K, V) || {K, V} <- Pairs]};
-fix_empty_aliases({yamerl_seq, Mod, Tag, Pres, Items, Count}) ->
-    {yamerl_seq, Mod, Tag, Pres, [fix_empty_aliases(I) || I <- Items], Count};
-fix_empty_aliases(Node) ->
-    Node.
-
-fix_pair({yamerl_str, _, _, Pos, _} = K, {yamerl_str, _, _, Pos, _}) when Pos =/= [] ->
-    {fix_empty_aliases(K), nil_node()};
-fix_pair(K, V) ->
-    {fix_empty_aliases(K), fix_empty_aliases(V)}.
 
 %% Source as a tuple of lines (lists of code points), indexed from 1 like
 %% yamerl's `{line, N}` and `{column, N}`.

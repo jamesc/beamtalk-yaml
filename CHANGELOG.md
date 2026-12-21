@@ -19,3 +19,5 @@
   line break is now an error, as it already was with one.
 - A large document parses faster: the worker no longer copies the tree it is
   building over and over in garbage collection.
+- An alias to an anchor on an empty node (`a: &x`, `b: 1`, `c: *x`) is `nil`
+  instead of a later node's value.
