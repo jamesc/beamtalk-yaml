@@ -41,6 +41,7 @@ see beamtalk_json.erl / JsonRepresentable in the core stdlib).
 
 -export(['parse:'/1, 'parseAll:'/1, 'generate:'/1, 'prettyPrint:'/1, 'parseFile:'/1]).
 -export([parse/1, parseAll/1, generate/1, prettyPrint/1, parseFile/1]).
+-export([backend_name/0]).
 
 -include_lib("beamtalk_runtime/include/beamtalk.hrl").
 -include_lib("kernel/include/logger.hrl").
@@ -237,6 +238,62 @@ lazily here.
 """.
 -spec parse_yaml_string(binary(), atom()) -> {ok, [term()]} | {error, #beamtalk_error{}}.
 parse_yaml_string(YamlStr, Selector) ->
+    case backend() of
+        fast_yaml -> parse_fast_yaml(YamlStr, Selector);
+        yamerl -> parse_yamerl(YamlStr, Selector)
+    end.
+
+%% BT-6591 measurement only: `BEAMTALK_YAML_BACKEND=fast_yaml` swaps the parser
+%% for fast_yaml (a NIF over libyaml) so the yaml-test-suite harness can compare
+%% the two. The default stays yamerl; this is not a public setting.
+-spec backend_name() -> yamerl | fast_yaml.
+backend_name() -> backend().
+
+-spec backend() -> yamerl | fast_yaml.
+backend() ->
+    case os:getenv("BEAMTALK_YAML_BACKEND") of
+        "fast_yaml" -> fast_yaml;
+        _ -> yamerl
+    end.
+
+%% fast_yaml adapter. `sane_scalars` types plain scalars (ints, floats, true,
+%% false, null) and `maps` builds maps; quoted scalars stay binaries. Mapping
+%% keys stay binaries. Aliases arrive as the bare anchor name and tags are
+%% dropped, which the adapter cannot undo.
+-spec parse_fast_yaml(binary(), atom()) -> {ok, [term()]} | {error, #beamtalk_error{}}.
+parse_fast_yaml(YamlStr, Selector) ->
+    try
+        _ = application:ensure_all_started(fast_yaml),
+        case fast_yaml:decode(YamlStr, [maps, sane_scalars]) of
+            {ok, Docs} ->
+                {ok, [{converted, fast_value(D, Selector)} || D <- Docs]};
+            {error, Reason} ->
+                {error, parse_failure(Selector, Reason)}
+        end
+    catch
+        error:#{error := #beamtalk_error{}} = E:_ ->
+            error(E);
+        _:Reason2 ->
+            {error, parse_failure(Selector, Reason2)}
+    end.
+
+-spec fast_value(term(), atom()) -> term().
+fast_value(undefined, _Selector) -> nil;
+fast_value(V, _Selector) when is_boolean(V); is_integer(V); is_float(V) -> V;
+fast_value(V, Selector) when is_binary(V) -> string_node(unicode:characters_to_list(V), Selector);
+fast_value(V, Selector) when is_list(V) -> [fast_value(X, Selector) || X <- V];
+fast_value(V, Selector) when is_map(V) ->
+    maps:from_list([{fast_value(K, Selector), fast_value(X, Selector)} || {K, X} <- maps:to_list(V)]).
+
+-spec parse_failure(atom(), term()) -> #beamtalk_error{}.
+parse_failure(Selector, Reason) ->
+    Error0 = beamtalk_error:new(parse_error, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, #{reason => Reason}),
+    beamtalk_error:with_hint(Error2, <<"Check that the string is valid YAML">>).
+
+-spec parse_yamerl(binary(), atom()) -> {ok, [term()]} | {error, #beamtalk_error{}}.
+parse_yamerl(YamlStr, Selector) ->
     case ensure_yamerl_started(Selector) of
         {error, _} = Err ->
             Err;
@@ -359,6 +416,8 @@ This converter handles all standard YAML types. Unsupported node types
 The Selector parameter is used for error attribution (parse: vs parseAll:).
 """.
 -spec convert_node(term(), atom()) -> term().
+convert_node({converted, Value}, _Selector) ->
+    Value;
 convert_node({yamerl_str, _, _, _, Charlist}, Selector) ->
     %% Strings are returned as charlists in yamerl detailed mode.
     %% Use unicode:characters_to_binary/1 (not list_to_binary/1) to safely

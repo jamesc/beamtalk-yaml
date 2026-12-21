@@ -127,12 +127,17 @@ TestCase subclass: YamlSuiteTest
         ifNotNil: [:why | failed := failed ++ #((self class caseId: d) ++ " " ++ why)]
     ]
     ids := failed collect: [:l | (l splitOn: " ") first]
+    backend := ((Erlang yaml_native backend_name) printString) drop: 1
     File mkdirAll: "_build"
     File
-      writeAll: "_build/yaml-suite-failures.txt"
+      writeAll: "_build/yaml-suite-failures-" ++ backend ++ ".txt"
       contents: ((failed collect: [:l | l ++ "\n"]) inject: "" into: [:a :b | a ++ b])
-    known := self class knownFailures
     self assert: dirs size equals: 402
-    self assert: (failed select: [:l | l endsWith: " crashed"]) equals: #()
-    self assert: (ids reject: [:i | known includes: i]) equals: #()
-    self assert: (known reject: [:i | ids includes: i]) equals: #()
+    // The known-failures list describes the default backend (yamerl). Other
+    // backends (BEAMTALK_YAML_BACKEND, BT-6591) only report their failures.
+    backend =:= "yamerl" ifTrue: [
+      known := self class knownFailures
+      self assert: (failed select: [:l | l endsWith: " crashed"]) equals: #()
+      self assert: (ids reject: [:i | known includes: i]) equals: #()
+      self assert: (known reject: [:i | ids includes: i]) equals: #()
+    ]

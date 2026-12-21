@@ -10,3 +10,4 @@ description = "YAML parsing and generation for Beamtalk"
 
 [native.dependencies]
 yamerl = "0.10.0"
+fast_yaml = "1.0.39"
