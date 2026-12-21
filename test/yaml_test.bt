@@ -54,7 +54,7 @@ TestCase subclass: YamlTest
     withItems :: Dictionary := (Yaml parse: (Yaml generate: #{"items" => #(1, 2, 3)})) unwrap
     self assert: (withItems at: "items") equals: #(1, 2, 3)
     // Sequence containing a map (via round-trip)
-    points :: List := (Yaml parse: (Yaml generate: #(#{"x" => 1}, #{"x" => 2}))) unwrap
+    points :: List(Dynamic) := (Yaml parse: (Yaml generate: #(#{"x" => 1}, #{"x" => 2}))) unwrap
     self assert: ((points at: 1) at: "x") equals: 1
 
   testParseAllSingleDocument =>
@@ -71,9 +71,9 @@ TestCase subclass: YamlTest
     leaf := (Yaml parse: "hello") unwrap
     self assert: leaf class equals: String
     self assert: leaf equals: "hello"
-    items :: List := (Yaml parse: "[a, b]") unwrap
+    items :: List(Dynamic) := (Yaml parse: "[a, b]") unwrap
     self assert: (items at: 1) class equals: String
-    named :: Dictionary := (Yaml parse: (Yaml generate: #{"name" => "Ada"})) unwrap
+    named :: Dictionary(String, Dynamic) := (Yaml parse: (Yaml generate: #{"name" => "Ada"})) unwrap
     self assert: (named at: "name") class equals: String
     self assert: (named keys at: 1) class equals: String
 
@@ -109,7 +109,9 @@ TestCase subclass: YamlTest
     named :: Dictionary := (Yaml parse: (Yaml generate: #{"name" => "Ada"})) unwrap
     self assert: (named at: "name") equals: "Ada"
     // Round-trip nested structures
-    nested :: Dictionary := (Yaml parse: (Yaml generate: #{"user" => #{"age" => 36}})) unwrap
+    nested :: Dictionary(String, Dynamic) := (Yaml
+      parse: (Yaml generate: #{"user" => #{"age" => 36}})
+    ) unwrap
     self assert: ((nested at: "user") at: "age") equals: 36
     // Round-trip empty dict
     empty :: Dictionary := (Yaml parse: (Yaml generate: #{})) unwrap
@@ -125,12 +127,12 @@ TestCase subclass: YamlTest
     // `{...}` mapping
     self assert: (Yaml prettyPrint: #{"a" => 1}) equals: """a"": 1"
     // Nested structures round-trip through prettyPrint: too
-    nested :: Dictionary := (Yaml
+    nested :: Dictionary(String, Dynamic) := (Yaml
       parse: (Yaml prettyPrint: #{"items" => #(1, 2, 3), "user" => #{"age" => 36}})
     ) unwrap
     self assert: ((nested at: "user") at: "age") equals: 36
     // A list of mappings round-trips (exercises the dash-folding logic)
-    points :: List := (Yaml parse: (Yaml prettyPrint: #(#{"x" => 1}, #{"x" => 2}))) unwrap
+    points :: List(Dynamic) := (Yaml parse: (Yaml prettyPrint: #(#{"x" => 1}, #{"x" => 2}))) unwrap
     self
       assert: ((points at: 2) at: "x")
       equals: 2
@@ -164,15 +166,16 @@ TestCase subclass: YamlTest
   testGenerateAsYamlInsideCollections =>
     // asYaml objects nested in Lists and Dictionaries convert recursively
     u := YamlUser fullName: "Ada" age: 36
-    fromList :: List := (Yaml parse: (Yaml generate: #(u))) unwrap
+    fromList :: List(Dynamic) := (Yaml parse: (Yaml generate: #(u))) unwrap
     self assert: ((fromList at: 1) at: "full_name") equals: "Ada"
-    fromDict :: Dictionary := (Yaml parse: (Yaml generate: #{"author" => u})) unwrap
+    fromDict :: Dictionary(String, Dynamic) := (Yaml parse: (Yaml generate: #{"author" => u})
+    ) unwrap
     self assert: ((fromDict at: "author") at: "age") equals: 36
 
   testGenerateAsYamlRecursesIntoResult =>
     // An asYaml result containing another asYaml object converts recursively
     team := YamlTeam teamName: "Analytical Engines" lead: (YamlUser fullName: "Ada" age: 36)
-    parsed :: Dictionary := (Yaml parse: (Yaml generate: team)) unwrap
+    parsed :: Dictionary(String, Dynamic) := (Yaml parse: (Yaml generate: team)) unwrap
     self assert: (parsed at: "team_name") equals: "Analytical Engines"
     self assert: ((parsed at: "lead") at: "full_name") equals: "Ada"
 
