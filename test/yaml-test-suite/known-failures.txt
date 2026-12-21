@@ -1,0 +1,104 @@
+# Cases of the yaml-test-suite that beamtalk-yaml does not pass yet.
+# One case per line: <id> <reason>  # <name>. Grouped by YAML feature.
+# The suite test fails if a case fails that is not listed here, and also if a listed
+# case now passes, so delete a line when you fix its case.
+
+# anchors and aliases (11)
+6BFJ rejected valid input  # Mapping, key and flow sequence item anchors
+6KGN wrong value  # Anchor for empty node
+9KAX rejected valid input  # Various combinations of tags and anchors
+C4HZ rejected valid input  # Spec Example 2.24. Global Tags
+CUP7 rejected valid input  # Spec Example 5.6. Node Property Indicators
+H7J7 accepted invalid input  # Node anchor not indented
+PW8X rejected valid input  # Anchors on Empty Scalars
+SR86 accepted invalid input  # Anchor plus Alias
+SU74 accepted invalid input  # Anchor and alias as mapping key
+UGM3 rejected valid input  # Spec Example 2.27. Invoice
+ZWK4 rejected valid input  # Key with anchor after missing explicit mapping value
+
+# tags and directives (17)
+2XXW rejected valid input  # Spec Example 2.25. Unordered Sets
+565N rejected valid input  # Construct Binary
+5TYM rejected valid input  # Spec Example 6.21. Local Tag Prefix
+6CK3 rejected valid input  # Spec Example 6.26. Tag Shorthands
+6WLZ rejected valid input  # Spec Example 6.18. Primary Tag Handle [1.3]
+7FWL rejected valid input  # Spec Example 6.24. Verbatim Tags
+9MMA accepted invalid input  # Directive by itself with no document
+9WXW rejected valid input  # Spec Example 6.18. Primary Tag Handle
+B63P accepted invalid input  # Directive without document
+CC74 rejected valid input  # Spec Example 6.20. Tag Handles
+J7PZ rejected valid input  # Spec Example 2.26. Ordered Mappings
+M5C3 rejected valid input  # Spec Example 8.21. Block Scalar Nodes
+MUS6/01 accepted invalid input  # Directive variants
+P76L rejected valid input  # Spec Example 6.19. Secondary Tag Handle
+SF5V accepted invalid input  # Duplicate YAML directive
+Z67P rejected valid input  # Spec Example 8.21. Block Scalar Nodes [1.3]
+Z9M4 rejected valid input  # Spec Example 6.22. Global Tag Prefix
+
+# block scalars (7)
+5LLU accepted invalid input  # Block scalar with wrong indented line after spaces only
+F6MC wrong value  # More indented lines at the beginning of folded block scalars
+JEF9/02 wrong value  # Trailing whitespace in streams
+R4YG wrong value  # Spec Example 8.2. Block Indentation Indicator
+S98Z accepted invalid input  # Block scalar with more spaces than first content line
+W9L4 accepted invalid input  # Literal block scalar with more spaces in first line
+X4QW accepted invalid input  # Comment without whitespace after block scalar indicator
+
+# flow collections (11)
+9C9N accepted invalid input  # Wrong indented flow sequence
+9JBA accepted invalid input  # Invalid comment after end of flow sequence
+C2SP accepted invalid input  # Flow Mapping Key on two lines
+CVW2 accepted invalid input  # Invalid comment after comma
+DK4H accepted invalid input  # Implicit key followed by newline
+G5U8 accepted invalid input  # Plain dashes in flow sequence
+Q5MG wrong value  # Tab at beginning of line followed by a flow mapping
+T833 accepted invalid input  # Flow mapping missing a separating comma
+VJP3/00 accepted invalid input  # Flow collections over many lines
+YJV2 accepted invalid input  # Dash in flow sequence
+ZXT5 accepted invalid input  # Implicit key followed by newline and adjacent value
+
+# multi-document and document markers (3)
+3HFZ accepted invalid input  # Invalid content after document end marker
+5TRB accepted invalid input  # Invalid document-start marker in doublequoted tring
+RXY3 accepted invalid input  # Invalid document-end marker in single quoted string
+
+# explicit and complex keys (6)
+2JQS rejected valid input  # Block Mapping with Missing Keys
+7W2P rejected valid input  # Block Mapping with Missing Values
+KK5P rejected valid input  # Various combinations of explicit block mappings
+NHX8 rejected valid input  # Empty Lines at End of Document
+NKF9 rejected valid input  # Empty keys in block and flow mapping
+UKK6/00 rejected valid input  # Syntax character edge cases
+
+# comments and whitespace (18)
+4EJS accepted invalid input  # Invalid tabs as indendation in a mapping
+6CA3 wrong value  # Tab indented top flow
+DE56/02 wrong value  # Trailing tabs in double quoted
+DE56/03 wrong value  # Trailing tabs in double quoted
+DK95/01 accepted invalid input  # Tabs that look like indentation
+DK95/03 rejected valid input  # Tabs that look like indentation
+DK95/07 wrong value  # Tabs that look like indentation
+JKF3 accepted invalid input  # Multiline unidented double quoted block key
+L24T/01 wrong value  # Trailing line of spaces
+QB6E accepted invalid input  # Wrong indented multiline quoted scalar
+SU5Z accepted invalid input  # Comment without whitespace after doublequoted scalar
+Y79Y/003 accepted invalid input  # Tabs in various contexts
+Y79Y/004 accepted invalid input  # Tabs in various contexts
+Y79Y/005 accepted invalid input  # Tabs in various contexts
+Y79Y/006 accepted invalid input  # Tabs in various contexts
+Y79Y/007 accepted invalid input  # Tabs in various contexts
+Y79Y/008 accepted invalid input  # Tabs in various contexts
+Y79Y/009 accepted invalid input  # Tabs in various contexts
+
+# other (11)
+2CMS accepted invalid input  # Invalid mapping in plain multiline
+55WF accepted invalid input  # Invalid escape in double quoted string
+7LBH accepted invalid input  # Multiline double quoted implicit keys
+9MQT/01 accepted invalid input  # Scalar doc with '...' in content
+D49Q accepted invalid input  # Multiline single quoted implicit keys
+G7JE accepted invalid input  # Multiline implicit keys
+HRE5 accepted invalid input  # Double quoted scalar with escaped single quote
+HU3P accepted invalid input  # Invalid Mapping in plain scalar
+S7BG rejected valid input  # Colon followed by comma
+SM9W/00 wrong value  # Single character streams
+SM9W/01 rejected valid input  # Single character streams

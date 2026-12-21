@@ -1,0 +1,138 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Runs the official yaml-test-suite (https://github.com/yaml/yaml-test-suite,
+// MIT licence; see test/yaml-test-suite/README.md) against `Yaml parseAll:`.
+//
+// For each case:
+//   - an `error` marker: the input must be rejected with a `Result error:`;
+//   - an `in.json`: the parsed documents must equal the JSON documents;
+//   - neither: the input must parse (the case has no JSON to compare to).
+//
+// Cases that do not pass yet are listed in test/yaml-test-suite/known-failures.txt.
+// The test fails on a regression (a case fails that is not listed) and on a stale
+// list (a listed case now passes), so the list can only shrink. The observed
+// failures are written to _build/yaml-suite-failures.txt for refreshing the list.
+
+TestCase subclass: YamlSuiteTest
+
+  class suiteDir -> String => "test/yaml-test-suite"
+
+  // Every case directory: one holding an in.yaml, found by walking from the
+  // suite root (multi-input cases such as `SM9W/00` sit one level down).
+  class caseDirs: dir :: String -> List(String) =>
+    (File exists: (dir ++ "/in.yaml"))
+      ifTrue: [#(dir)]
+      ifFalse: [
+        names := ((File listDirectory: dir) unwrap
+          select: [:n | File isDirectory: (dir ++ "/" ++ n)]
+        ) sort
+        names inject: #() into: [:acc :n | acc ++ (self caseDirs: (dir ++ "/" ++ n))]
+      ]
+
+  // "4ABK" or "SM9W/00" from "test/yaml-test-suite/SM9W/00".
+  class caseId: dir :: String -> String => dir drop: (self suiteDir size + 1)
+
+  // JSON values in a file holding zero or more concatenated documents.
+  class jsonDocs: path :: String -> List =>
+    text := (File readAll: path) unwrap
+    docs := #()
+    rest := text trim
+    [rest isEmpty] whileFalse: [
+      {value, _, tail} := Erlang json decode: rest with: 0 with: #{}
+      docs := docs
+        ++ #((Json parse: (Erlang erlang iolist_to_binary: (Erlang json encode: value))) unwrap)
+      rest := Erlang string trim: tail
+    ]
+    docs
+
+  // JSON has string keys only, so YAML's scalar keys compare by their text.
+  class normalize: v =>
+    v match: [
+      d :: Dictionary -> self normalizeMap: d;
+      l :: List -> l collect: [:x | self normalize: x];
+      x -> x
+    ]
+
+  class normalizeMap: d :: Dictionary -> Dictionary =>
+    out := #{}
+    d keysAndValuesDo: [:k :x | out := out at: (self keyText: k) put: (self normalize: x)]
+    out
+
+  class keyText: k =>
+    k match: [
+      s :: String -> s;
+      nil -> "null";
+      other -> other printString
+    ]
+
+  // Number-tolerant structural equality (JSON 1.0 and YAML 1 are the same value).
+  class same: a as: b -> Boolean =>
+    (a isKindOf: Dictionary)
+      ifTrue: [
+        (b isKindOf: Dictionary)
+          ifTrue: [
+            (a size =:= b size) and: [
+              a keys allSatisfy: [:k | (b includesKey: k) and: [self same: (a at: k) as: (b at: k)]]
+            ]
+          ]
+          ifFalse: [false]
+      ]
+      ifFalse: [
+        (a isKindOf: List)
+          ifTrue: [
+            ((b isKindOf: List) and: [a size =:= b size])
+              and: [(1 to: a size) allSatisfy: [:i | self same: (a at: i) as: (b at: i)]]
+          ]
+          ifFalse: [a == b]
+      ]
+
+  // Answers nil when the case passes, else a one-line reason.
+  class check: dir :: String -> String | Nil =>
+    yaml := (File readAll: (dir ++ "/in.yaml")) unwrap
+    outcome := Result tryDo: [Yaml parseAll: yaml]
+    outcome match: [
+      Result error: e -> "crashed";
+      Result ok: parsed -> self checkParsed: parsed dir: dir
+    ]
+
+  class checkParsed: parsed dir: dir :: String -> String | Nil =>
+    (File exists: (dir ++ "/error"))
+      ifTrue: [parsed isError ifTrue: [nil] ifFalse: ["accepted invalid input"]]
+      ifFalse: [
+        parsed match: [
+          Result error: _ -> "rejected valid input";
+          Result ok: docs -> self compare: docs dir: dir
+        ]
+      ]
+
+  class compare: docs dir: dir :: String -> String | Nil =>
+    (File exists: (dir ++ "/in.json"))
+      ifFalse: [nil]
+      ifTrue: [
+        expected := self jsonDocs: (dir ++ "/in.json")
+        (self same: (self normalize: docs) as: expected) ifTrue: [nil] ifFalse: ["wrong value"]
+      ]
+
+  class knownFailures -> List(String) =>
+    text := (File readAll: (self suiteDir ++ "/known-failures.txt")) unwrap
+    ((text lines collect: [:l | (l splitOn: "#") first trim]) reject: [:l | l isEmpty])
+      collect: [:l | (l splitOn: " ") first]
+
+  testSuiteMatchesKnownFailures =>
+    dirs := self class caseDirs: self class suiteDir
+    failed := #()
+    dirs do: [:d |
+      (self class check: d)
+        ifNotNil: [:why | failed := failed ++ #((self class caseId: d) ++ " " ++ why)]
+    ]
+    ids := failed collect: [:l | (l splitOn: " ") first]
+    File mkdirAll: "_build"
+    File
+      writeAll: "_build/yaml-suite-failures.txt"
+      contents: ((failed collect: [:l | l ++ "\n"]) inject: "" into: [:a :b | a ++ b])
+    known := self class knownFailures
+    self assert: dirs size equals: 402
+    self assert: (failed select: [:l | l endsWith: " crashed"]) equals: #()
+    self assert: (ids reject: [:i | known includes: i]) equals: #()
+    self assert: (known reject: [:i | ids includes: i]) equals: #()
