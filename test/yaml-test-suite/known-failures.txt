@@ -1,11 +1,17 @@
-# Cases of the yaml-test-suite that beamtalk-yaml does not pass yet.
-# One case per line: <id> <reason>  # <name>. Grouped by YAML feature.
-# The suite test fails if a case fails that is not listed here, and also if a listed
-# case now passes, so delete a line when you fix its case.
+# Expected results of the yaml-test-suite cases that beamtalk-yaml does not pass.
+# One case per line: <id> <outcome>  # <name>. Grouped by YAML feature. Outcomes:
+#   accepted invalid input  - invalid YAML parsed instead of being rejected
+#   rejected valid input    - valid YAML answered a Result error
+#   unsupported construct   - valid YAML that yamerl gets wrong; Yaml raises an
+#                             unsupported_construct error naming the feature
+#   wrong value             - valid YAML parsed to a wrong value (a silent wrong value;
+#                             must never be listed: the suite test fails on any)
+# The suite test compares the observed outcome of every case with this list. It fails if
+# a case fails with an outcome not listed here (a regression, or a new silent wrong value),
+# and if a listed case now passes or changes outcome, so edit a line when you fix its case.
 
-# anchors and aliases (11)
+# anchors and aliases (10)
 6BFJ rejected valid input  # Mapping, key and flow sequence item anchors
-6KGN wrong value  # Anchor for empty node
 9KAX rejected valid input  # Various combinations of tags and anchors
 C4HZ rejected valid input  # Spec Example 2.24. Global Tags
 CUP7 rejected valid input  # Spec Example 5.6. Node Property Indicators
@@ -35,12 +41,10 @@ SF5V accepted invalid input  # Duplicate YAML directive
 Z67P rejected valid input  # Spec Example 8.21. Block Scalar Nodes [1.3]
 Z9M4 rejected valid input  # Spec Example 6.22. Global Tag Prefix
 
-# block scalars (7)
-5LLU accepted invalid input  # Block scalar with wrong indented line after spaces only
-F6MC wrong value  # More indented lines at the beginning of folded block scalars
-JEF9/02 wrong value  # Trailing whitespace in streams
-R4YG wrong value  # Spec Example 8.2. Block Indentation Indicator
-S98Z accepted invalid input  # Block scalar with more spaces than first content line
+# block scalars (5)
+F6MC unsupported construct  # More indented lines at the beginning of folded block scalars
+JEF9/02 unsupported construct  # Trailing whitespace in streams
+R4YG unsupported construct  # Spec Example 8.2. Block Indentation Indicator
 W9L4 accepted invalid input  # Literal block scalar with more spaces in first line
 X4QW accepted invalid input  # Comment without whitespace after block scalar indicator
 
@@ -51,7 +55,7 @@ C2SP accepted invalid input  # Flow Mapping Key on two lines
 CVW2 accepted invalid input  # Invalid comment after comma
 DK4H accepted invalid input  # Implicit key followed by newline
 G5U8 accepted invalid input  # Plain dashes in flow sequence
-Q5MG wrong value  # Tab at beginning of line followed by a flow mapping
+Q5MG unsupported construct  # Tab at beginning of line followed by a flow mapping
 T833 accepted invalid input  # Flow mapping missing a separating comma
 VJP3/00 accepted invalid input  # Flow collections over many lines
 YJV2 accepted invalid input  # Dash in flow sequence
@@ -72,14 +76,14 @@ UKK6/00 rejected valid input  # Syntax character edge cases
 
 # comments and whitespace (18)
 4EJS accepted invalid input  # Invalid tabs as indendation in a mapping
-6CA3 wrong value  # Tab indented top flow
-DE56/02 wrong value  # Trailing tabs in double quoted
-DE56/03 wrong value  # Trailing tabs in double quoted
+6CA3 unsupported construct  # Tab indented top flow
+DE56/02 unsupported construct  # Trailing tabs in double quoted
+DE56/03 unsupported construct  # Trailing tabs in double quoted
 DK95/01 accepted invalid input  # Tabs that look like indentation
 DK95/03 rejected valid input  # Tabs that look like indentation
-DK95/07 wrong value  # Tabs that look like indentation
+DK95/07 unsupported construct  # Tabs that look like indentation
 JKF3 accepted invalid input  # Multiline unidented double quoted block key
-L24T/01 wrong value  # Trailing line of spaces
+L24T/01 unsupported construct  # Trailing line of spaces
 QB6E accepted invalid input  # Wrong indented multiline quoted scalar
 SU5Z accepted invalid input  # Comment without whitespace after doublequoted scalar
 Y79Y/003 accepted invalid input  # Tabs in various contexts
@@ -90,7 +94,7 @@ Y79Y/007 accepted invalid input  # Tabs in various contexts
 Y79Y/008 accepted invalid input  # Tabs in various contexts
 Y79Y/009 accepted invalid input  # Tabs in various contexts
 
-# other (11)
+# other (10)
 2CMS accepted invalid input  # Invalid mapping in plain multiline
 55WF accepted invalid input  # Invalid escape in double quoted string
 7LBH accepted invalid input  # Multiline double quoted implicit keys
@@ -100,5 +104,4 @@ G7JE accepted invalid input  # Multiline implicit keys
 HRE5 accepted invalid input  # Double quoted scalar with escaped single quote
 HU3P accepted invalid input  # Invalid Mapping in plain scalar
 S7BG rejected valid input  # Colon followed by comma
-SM9W/00 wrong value  # Single character streams
 SM9W/01 rejected valid input  # Single character streams
