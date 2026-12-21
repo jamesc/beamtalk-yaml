@@ -54,8 +54,8 @@ TestCase subclass: YamlLimitsTest
       kind: #timeout
       option: "#timeout"
 
-  // A valid file of about 640 KB must fit the default heap. It takes most of
-  // the default 2 s, so the time limit is raised to keep slow machines out.
+  // A valid file of about 640 KB must fit the default heap. The time limit is
+  // raised to keep slow machines out.
   testALargeValidDocumentFitsTheDefaultHeap =>
     text := ((1 to: 20000) collect: [:i | "- \{name: item{i}, value: {i}}"]) join: $\n asString
     self assert: text size > 600000
@@ -66,6 +66,17 @@ TestCase subclass: YamlLimitsTest
       _ -> 0
     ]
     self assert: count equals: 20000
+
+  // The default heap grows with the text: this needs more than the 64M floor.
+  testTheDefaultHeapGrowsWithTheText =>
+    text := "a: |\n"
+      ++ (((1 to: 40000) collect: [:i | "  {i} " ++ self padding]) join: $\n asString)
+    self assert: text size > 3000000
+    self
+      assertLimit: (Yaml parse: text options: #{#timeout => 60000, #maxHeapWords => 64000000})
+      kind: #memory_limit
+      option: "#maxHeapWords"
+    self assert: (Yaml parse: text options: #{#timeout => 60000}) isOk
 
   testHeapLimit =>
     text := self entries: 2000
@@ -148,6 +159,8 @@ TestCase subclass: YamlLimitsTest
     ] on: Error do: [:e | e]
     self deny: error isNil
     self assert: (error hint includesSubstring: name)
+
+  padding => "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz"
 
   // `count` small mapping entries.
   entries: count :: Integer -> String =>

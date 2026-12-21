@@ -64,17 +64,17 @@ of its own with a time limit and a heap limit. `parse:options:`,
 (Yaml parse: text options: #{#timeout => 5000, #maxHeapWords => 100000000}) unwrap
 ```
 
-| Option          | Default  | Meaning                                                 |
-|-----------------|----------|---------------------------------------------------------|
-| `#timeout`      | 2000     | Time limit in milliseconds                              |
-| `#maxHeapWords` | 64000000 | Heap the parse may hold, in 8-byte words (about 512 MB) |
+| Option          | Meaning                                  |
+|-----------------|------------------------------------------|
+| `#timeout`      | Time limit in milliseconds               |
+| `#maxHeapWords` | Heap the parse may hold, in 8-byte words |
+
+By default the time limit is 2000 ms plus 1 ms per KB of text, and the heap limit is 64 words per byte of text, but at least 64 million words (about 512 MB) and at most 256 million (about 2 GB).
+Pass the options to hold untrusted text to tighter limits, or when a valid document answers `timeout` or `memory_limit` (a slow or busy machine, or a file of many megabytes).
 
 A parse that passes a limit answers a `Result error:` whose `kind` is `timeout`
 or `memory_limit`, unlike invalid YAML (`parse_error`). Raise the limit named in
-the error to read a large valid document. With the defaults, an ordinary large
-file reaches the time limit before the heap limit. The exception is a `|` block
-scalar of more than about 1.6 MB, which needs a larger `#maxHeapWords`.
-An unknown option, or a value that is not a positive Integer, raises. A
+the error to read such a document. An unknown option, or a value that is not a positive Integer, raises. A
 value beyond what the runtime accepts (a timeout of more than about 49 days, or
 a heap of fewer than 1000 words) is moved to the nearest one it does.
 

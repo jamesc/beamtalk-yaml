@@ -8,9 +8,10 @@
 /// full mapping.
 type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
 /// The limits of one parse, for `Yaml parse:options:` and its siblings:
-/// `#timeout` in milliseconds (default 2000) and `#maxHeapWords`, the heap the
-/// parse may hold, in words of 8 bytes (default 64000000, about 512 MB). Both
-/// are positive Integers. Any other key raises.
+/// `#timeout` in milliseconds and `#maxHeapWords`, the heap the parse may hold,
+/// in words of 8 bytes. Both are positive Integers; any other key raises. The
+/// defaults grow with the text: `#timeout` is 2000 plus 1 per KB, and
+/// `#maxHeapWords` is 64 per byte, from 64000000 (about 512 MB) to 256000000.
 type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer}
 
 /// Yaml — YAML parsing and generation.

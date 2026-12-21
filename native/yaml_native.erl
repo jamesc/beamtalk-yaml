@@ -47,11 +47,15 @@ and heap limits of one call (see `run_limited/2`).
 -export(['parse:options:'/2, 'parseAll:options:'/2, 'parseFile:options:'/2]).
 -export([parse/2, parseAll/2, parseFile/2]).
 
-%% A parse is stopped after 2 s, or once it holds more than 64 million heap
-%% words (about 512 MB), unless the caller's options say otherwise. The heap
-%% default is above what the largest ordinary valid files finishing within 2 s
-%% need, so that they are stopped by the time limit and not by memory.
--define(DEFAULT_LIMITS, #{timeout => 2000, maxHeapWords => 64000000}).
+%% Unless the caller's options say otherwise, the limits grow with the text, so
+%% that large valid files are read while a short text (nested aliases) is held
+%% to the floor: 2000 ms plus 1 ms per KB, and 64 words per byte of text from 64
+%% million (about 512 MB) up to 256 million (about 2 GB).
+-define(BASE_TIMEOUT_MS, 2000).
+-define(TIMEOUT_BYTES_PER_MS, 1000).
+-define(HEAP_WORDS_PER_BYTE, 64).
+-define(MIN_DEFAULT_HEAP_WORDS, 64000000).
+-define(MAX_DEFAULT_HEAP_WORDS, 256000000).
 %% The largest values `receive ... after` and `max_heap_size` accept (with room
 %% for the watchdog's margin), and the smallest heap `spawn_opt` accepts.
 -define(MAX_TIMEOUT_MS, 16#FFFFF000).
@@ -92,7 +96,7 @@ Type error (non-String argument) still raises.
     %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
     'parse:'(YamlStr);
 'parse:'(YamlStr) when is_binary(YamlStr) ->
-    parse_first(YamlStr, 'parse:', ?DEFAULT_LIMITS);
+    parse_first(YamlStr, 'parse:', #{});
 'parse:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parse:'),
@@ -111,7 +115,7 @@ Type error (non-String argument) still raises.
     %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
     'parseAll:'(YamlStr);
 'parseAll:'(YamlStr) when is_binary(YamlStr) ->
-    parse_all(YamlStr, 'parseAll:', ?DEFAULT_LIMITS);
+    parse_all(YamlStr, 'parseAll:', #{});
 'parseAll:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parseAll:'),
@@ -177,7 +181,7 @@ be read or the YAML is invalid. Type error (non-String argument) still raises.
     %% BT-4173: a String path arrives tagged — unwrap for file:read_file.
     'parseFile:'(Path);
 'parseFile:'(Path) when is_binary(Path) ->
-    parse_file(Path, 'parseFile:', 'parse:', ?DEFAULT_LIMITS);
+    parse_file(Path, 'parseFile:', 'parse:', #{});
 'parseFile:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parseFile:'),
@@ -242,16 +246,16 @@ text(_, Selector) ->
     Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
     beamtalk_error:raise(Error2).
 
-%% The defaults overridden by `Options`.
+%% The limits `Options` sets; `default_limits/1` supplies the others.
 limits(Options, Selector) when is_map(Options) ->
     maps:fold(
         fun
             ('$beamtalk_class', _, Limits) ->
                 Limits;
-            (Key, Value, Limits) when is_map_key(Key, Limits) ->
+            (Key, Value, Limits) when Key =:= timeout; Key =:= maxHeapWords ->
                 case is_integer(Value) andalso Value > 0 of
                     true ->
-                        Limits#{Key := clamp(Key, Value)};
+                        Limits#{Key => clamp(Key, Value)};
                     false ->
                         raise_option_error(type_error, Selector, Key, "must be a positive Integer")
                 end;
@@ -263,7 +267,7 @@ limits(Options, Selector) when is_map(Options) ->
                     "is not an option: use #timeout or #maxHeapWords"
                 )
         end,
-        ?DEFAULT_LIMITS,
+        #{},
         Options
     );
 limits(_, Selector) ->
@@ -346,7 +350,8 @@ lazily here.
 """.
 -spec parse_yaml_string(binary(), atom(), map(), fun(([term()]) -> term())) ->
     {ok, term()} | {error, #beamtalk_error{}}.
-parse_yaml_string(YamlStr, Selector, Limits, Convert) ->
+parse_yaml_string(YamlStr, Selector, Overrides, Convert) ->
+    Limits = maps:merge(default_limits(byte_size(YamlStr)), Overrides),
     case ensure_yamerl_started(Selector) of
         {error, _} = Err ->
             Err;
@@ -381,6 +386,13 @@ invalid_yaml(Selector, Reason) ->
     Error1 = beamtalk_error:with_selector(Error0, Selector),
     Error2 = beamtalk_error:with_details(Error1, #{reason => Reason}),
     beamtalk_error:with_hint(Error2, <<"Check that the string is valid YAML">>).
+
+default_limits(TextBytes) ->
+    Words = max(?MIN_DEFAULT_HEAP_WORDS, TextBytes * ?HEAP_WORDS_PER_BYTE),
+    #{
+        timeout => ?BASE_TIMEOUT_MS + TextBytes div ?TIMEOUT_BYTES_PER_MS,
+        maxHeapWords => min(Words, ?MAX_DEFAULT_HEAP_WORDS)
+    }.
 
 %% A `timeout` or `memory_limit` error names the option that raises the limit,
 %% so that a large valid document can still be read.
