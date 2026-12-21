@@ -1,0 +1,90 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Constructs where yamerl answers a wrong value (found by the yaml-test-suite).
+// Yaml either corrects the value or raises an `unsupported_construct` error that
+// names the feature; it never answers the wrong value silently.
+
+TestCase subclass: YamlWrongValuesTest
+
+  class featureOf: yaml :: String -> String =>
+    (Yaml parse: yaml) match: [
+      Result error: e -> (e details at: #feature);
+      Result ok: _ -> "parsed"
+    ]
+
+  // 6KGN: an alias to an empty anchor is null (yamerl answered the key's text).
+  testAliasToEmptyAnchorIsNil =>
+    docs :: Dictionary := (Yaml parse: "a: &anchor\nb: *anchor\n") unwrap
+    self assert: (docs at: "a") equals: nil
+    self assert: (docs at: "b") equals: nil
+    self assert: (Yaml parse: "\{a: &x , b: *x}") unwrap equals: #{"a" => nil, "b" => nil}
+
+  // SM9W/00: a stream holding only `-` is a sequence of one null.
+  testLoneDashIsSequenceOfNil =>
+    self assert: (Yaml parse: "-") unwrap equals: #(nil)
+
+  // F6MC, R4YG: a more-indented line in a folded scalar is followed by a line break.
+  testFoldedMoreIndentedLinesRaise =>
+    self
+      assert: (self class featureOf: "a: >2\n   more indented\n  regular\n")
+      equals: "folded block scalar with more-indented lines"
+    self
+      assert: (self class featureOf: "- >\n \t\n detected\n")
+      equals: "folded block scalar with more-indented lines"
+    self assert: (Yaml parse: "a: >2\n   more indented\n  regular\n") isError
+
+  // Folded scalars that yamerl reads correctly still parse.
+  testFoldedScalarsThatParseCorrectlyStillParse =>
+    self assert: (Yaml parse: ">\n a\n b\n") unwrap equals: "a b\n"
+    self assert: (Yaml parse: ">\n a\n\n   more\n\n b\n") unwrap equals: "a\n\n  more\n\nb\n"
+
+  // JEF9/02, L24T/01: a last line of only blanks with no line break after it.
+  testBlockScalarEndingInBlankLineRaises =>
+    self
+      assert: (self class featureOf: "- |+\n   ")
+      equals: "block scalar ending in a line of only whitespace with no line break"
+    self
+      assert: (self class featureOf: "foo: |\n  x\n   ")
+      equals: "block scalar ending in a line of only whitespace with no line break"
+    self
+      assert: (Yaml parse: "foo: |\n  x\n   \n") unwrap
+      equals: #{"foo" => "x\n \n"}
+
+  // Q5MG, 6CA3: a tab before a top-level flow collection.
+  testTabBeforeFlowCollectionRaises =>
+    self assert: (self class featureOf: "\t\{}\n") equals: "tab before a flow collection"
+    self assert: (self class featureOf: "\t[\n\t]\n") equals: "tab before a flow collection"
+
+  // DE56/02, DE56/03: an escaped tab at the end of a line in a double-quoted scalar.
+  testEscapedTabAtLineEndRaises =>
+    self
+      assert: (self class featureOf: """3 trailing\\\t\n    tab""\n")
+      equals: "escaped tab in a double-quoted scalar"
+    self
+      assert: (Yaml parse: """1 leading\n    \\\ttab""\n") unwrap
+      equals: "1 leading \ttab"
+
+  // DK95/07: a line of only a tab between a directive and the document marker.
+  testTabOnBlankLineBeforeDocumentMarkerRaises =>
+    self
+      assert: (self class featureOf: "%YAML 1.2\n\t\n---\n")
+      equals: "tab on a blank line before a document marker"
+
+  testUnsupportedConstructErrorIsStructured =>
+    result := Yaml parse: "\t\{}\n"
+    self assert: result isError
+    e := result match: [
+      Result error: x -> x;
+      Result ok: _ -> nil
+    ]
+    self assert: e kind equals: #unsupported_construct
+    self assert: e hint equals: "Unsupported YAML construct: tab before a flow collection"
+    self assert: (e details at: #line) equals: 1
+
+  // A body line starting with `---` but not a document marker does not end a
+  // block scalar, so a later fold bug in the same scalar is still caught.
+  testDashesInContentDoNotHideFoldBug =>
+    self
+      assert: (self class featureOf: ">\na\n---x\n  more\nb\n")
+      equals: "folded block scalar with more-indented lines"

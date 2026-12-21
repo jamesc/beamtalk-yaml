@@ -243,8 +243,10 @@ parse_yaml_string(YamlStr, Selector) ->
         ok ->
             try
                 Docs = construct_with_timeout(YamlStr),
-                {ok, [unwrap_doc(D) || D <- Docs]}
+                {ok, guard_docs(YamlStr, [unwrap_doc(D) || D <- Docs], Selector)}
             catch
+                throw:{yaml_unsupported, Unsupported} ->
+                    {error, Unsupported};
                 error:#{error := #beamtalk_error{}} = E:_ ->
                     error(E);
                 throw:{yamerl_exception, _} = Ex ->
@@ -456,6 +458,270 @@ raise_string_error(Selector, Hint) ->
     Error1 = beamtalk_error:with_selector(Error0, Selector),
     Error2 = beamtalk_error:with_hint(Error1, Hint),
     beamtalk_error:raise(Error2).
+
+%%% ============================================================================
+%%% Internal Functions — Guarding yamerl's silent wrong values (yaml-test-suite)
+%%% ============================================================================
+%%%
+%%% yamerl accepts a few constructs and answers a wrong value for them.
+%%% `guard_docs/3` runs on yamerl's output, before conversion, and either
+%%% corrects the value or raises an `unsupported_construct` error:
+%%%
+%%% - Corrected, because yamerl's output identifies the mistake: an alias to an
+%%%   empty anchor (`a: &x` then `b: *x`) comes back as the key's own text, and
+%%%   the stream `-` comes back as the integer 0.
+%%% - Raised, because the text yamerl needed is already gone (folded and
+%%%   literal block scalar whitespace, escaped tabs, tabs before a flow
+%%%   collection, a tab-only line before a document marker). The source is read
+%%%   only to recognise the construct at the position yamerl reports for a
+%%%   node; it is never re-parsed to produce a value.
+%%%
+%%% Anything the guard does not recognise is left exactly as yamerl answered.
+
+-spec guard_docs(binary(), [term()], atom()) -> [term()].
+guard_docs(Source, Docs, Selector) ->
+    case string:trim(Source, trailing, " \t\r\n") of
+        <<"-">> ->
+            %% yamerl answers the integer 0 for a stream holding just `-`.
+            [{yamerl_seq, yamerl_node_seq, "tag:yaml.org,2002:seq", [], [nil_node()], 1}];
+        _ ->
+            Lines = source_lines(Source),
+            lists:foreach(fun(Doc) -> guard_root(Doc, Lines, Selector) end, Docs),
+            [fix_empty_aliases(Doc) || Doc <- Docs]
+    end.
+
+%% A node standing for YAML null; `convert_node/2` turns it into `nil`.
+nil_node() ->
+    {yamerl_null, yamerl_node_null, "tag:yaml.org,2002:null", []}.
+
+%% `a: &x` then `b: *x` makes yamerl answer the key's own node as the value
+%% of `b` (same line and column as the key). A value can never start where its
+%% key starts, so this is the empty-anchor alias, and its value is null.
+fix_empty_aliases({yamerl_map, Mod, Tag, Pres, Pairs}) ->
+    {yamerl_map, Mod, Tag, Pres, [fix_pair(K, V) || {K, V} <- Pairs]};
+fix_empty_aliases({yamerl_seq, Mod, Tag, Pres, Items, Count}) ->
+    {yamerl_seq, Mod, Tag, Pres, [fix_empty_aliases(I) || I <- Items], Count};
+fix_empty_aliases(Node) ->
+    Node.
+
+fix_pair({yamerl_str, _, _, Pos, _} = K, {yamerl_str, _, _, Pos, _}) when Pos =/= [] ->
+    {fix_empty_aliases(K), nil_node()};
+fix_pair(K, V) ->
+    {fix_empty_aliases(K), fix_empty_aliases(V)}.
+
+%% Source as a tuple of lines (lists of code points), indexed from 1 like
+%% yamerl's `{line, N}` and `{column, N}`.
+source_lines(Source) ->
+    Text =
+        case unicode:characters_to_list(Source) of
+            L when is_list(L) -> L;
+            _ -> []
+        end,
+    list_to_tuple([
+        string:trim(Line, trailing, "\r")
+     || Line <- string:split(Text, "\n", all)
+    ]).
+
+guard_root({yamerl_null, _, _, Pres}, Lines, Selector) ->
+    %% A null document positioned on a line holding only blanks and a tab:
+    %% yamerl read the tab as the start of a document.
+    case node_line(Pres, Lines) of
+        {Line, Text} ->
+            case lists:member($\t, Text) andalso string:trim(Text, both, " \t") =:= [] of
+                true ->
+                    unsupported(
+                        Selector, <<"tab on a blank line before a document marker">>, Line
+                    );
+                false ->
+                    ok
+            end;
+        none ->
+            ok
+    end;
+guard_root(Node, Lines, Selector) ->
+    guard_node(Node, -1, Lines, Selector).
+
+guard_node({yamerl_map, _, _, Pres, Pairs}, _Parent, Lines, Selector) ->
+    Indent = node_column(Pres) - 1,
+    lists:foreach(
+        fun({K, V}) ->
+            guard_node(K, Indent, Lines, Selector),
+            guard_node(V, Indent, Lines, Selector)
+        end,
+        Pairs
+    );
+guard_node({yamerl_seq, _, _, Pres, Items, _}, _Parent, Lines, Selector) ->
+    Indent = node_column(Pres) - 1,
+    lists:foreach(fun(I) -> guard_node(I, Indent, Lines, Selector) end, Items);
+guard_node({yamerl_str, _, _, Pres, _}, ParentIndent, Lines, Selector) ->
+    case node_line(Pres, Lines) of
+        {Line, Text} ->
+            Rest = skip_properties(lists:nthtail(min(node_column(Pres) - 1, length(Text)), Text)),
+            guard_scalar(Rest, Line, ParentIndent, Lines, Selector);
+        none ->
+            ok
+    end;
+guard_node(_Other, _Parent, _Lines, _Selector) ->
+    ok.
+
+%% What the scalar's first character says about its style.
+guard_scalar([C | _], Line, _Parent, _Lines, Selector) when C =:= $[; C =:= $\{ ->
+    %% No plain scalar starts with a flow indicator: a tab before a flow
+    %% collection made yamerl read the whole collection as text.
+    unsupported(Selector, <<"tab before a flow collection">>, Line);
+guard_scalar([$" | _] = Rest, Line, _Parent, Lines, Selector) ->
+    case double_quoted_has_escaped_tab(Rest, Line, Lines) of
+        true -> unsupported(Selector, <<"escaped tab in a double-quoted scalar">>, Line);
+        false -> ok
+    end;
+guard_scalar([C | Header], Line, Parent, Lines, Selector) when C =:= $>; C =:= $| ->
+    guard_block_scalar(C, Header, Line, Parent, Lines, Selector);
+guard_scalar(_, _Line, _Parent, _Lines, _Selector) ->
+    ok.
+
+%% Skip `!tag` and `&anchor` properties in front of a scalar.
+skip_properties([C | _] = Text) when C =:= $!; C =:= $& ->
+    skip_properties(string:trim(lists:dropwhile(fun(X) -> X =/= $\s end, Text), leading, " "));
+skip_properties(Text) ->
+    Text.
+
+node_column(Pres) -> proplists:get_value(column, Pres, 1).
+
+node_line(Pres, Lines) ->
+    case proplists:get_value(line, Pres) of
+        N when is_integer(N), N >= 1, N =< tuple_size(Lines) -> {N, element(N, Lines)};
+        _ -> none
+    end.
+
+%% Scans a double-quoted scalar (starting at its opening quote, possibly over
+%% several lines) for a backslash and a literal tab ending a line.
+double_quoted_has_escaped_tab([$" | Rest], Line, Lines) ->
+    scan_dq(Rest, Line, Lines).
+
+scan_dq([$\\, $\t | Rest], Line, Lines) ->
+    %% An escaped tab is only mishandled at the end of a line (a tab inside a
+    %% line is read correctly).
+    case lists:all(fun(C) -> C =:= $\s orelse C =:= $\t end, Rest) of
+        true -> true;
+        false -> scan_dq(Rest, Line, Lines)
+    end;
+scan_dq([$\\, _ | Rest], Line, Lines) ->
+    scan_dq(Rest, Line, Lines);
+scan_dq([$" | _], _Line, _Lines) ->
+    false;
+scan_dq([_ | Rest], Line, Lines) ->
+    scan_dq(Rest, Line, Lines);
+scan_dq([], Line, Lines) when Line < tuple_size(Lines) ->
+    scan_dq(element(Line + 1, Lines), Line + 1, Lines);
+scan_dq([], _Line, _Lines) ->
+    false.
+
+%% A block scalar (`|` literal, `>` folded). yamerl folds a more-indented line
+%% (one starting with a blank after the indentation) into the regular line
+%% right after it, where YAML keeps the line break, and drops a final line made
+%% only of blanks that has no line break. Both change the value, so both raise.
+guard_block_scalar(Style, Header, Line, Parent, Lines, Selector) ->
+    Body = body_lines(Line + 1, Lines),
+    Indent = block_indent(Header, Parent, Body),
+    Content = take_body(Body, Indent, Parent),
+    case Style =:= $> andalso folds_into_regular_line(Content, Indent) of
+        true ->
+            unsupported(Selector, <<"folded block scalar with more-indented lines">>, Line);
+        false ->
+            case ends_in_blank_line_without_break(Content, Line, Lines) of
+                true ->
+                    unsupported(
+                        Selector,
+                        <<"block scalar ending in a line of only whitespace with no line break">>,
+                        Line
+                    );
+                false ->
+                    ok
+            end
+    end.
+
+body_lines(From, Lines) ->
+    [element(N, Lines) || N <- lists:seq(From, tuple_size(Lines))].
+
+%% The indentation of the scalar's text: the explicit indicator digit added to
+%% the parent's indentation, else that of the first line that is not blank.
+block_indent(Header, Parent, Body) ->
+    case [D || D <- Header, D >= $1, D =< $9] of
+        [D | _] ->
+            max(Parent, 0) + (D - $0);
+        [] ->
+            case [L || L <- Body, string:trim(L, both, " ") =/= []] of
+                [First | _] -> leading_spaces(First);
+                [] -> 0
+            end
+    end.
+
+leading_spaces(Line) -> length(lists:takewhile(fun(C) -> C =:= $\s end, Line)).
+
+%% Lines of the scalar: blank lines, and lines indented at least `Indent`,
+%% up to the first line that is neither (or a document marker).
+take_body(Body, Indent, Parent) when Indent =< Parent ->
+    %% No text under the header: only blank lines can belong to it.
+    lists:takewhile(fun(L) -> string:trim(L, both, " ") =:= [] end, Body);
+take_body(Body, Indent, _Parent) ->
+    lists:takewhile(
+        fun(L) ->
+            Blank = string:trim(L, both, " ") =:= [],
+            Marker = document_marker(L),
+            (not Marker) andalso (Blank orelse leading_spaces(L) >= Indent)
+        end,
+        Body
+    ).
+
+%% A more-indented line directly followed by a regular (not blank, not
+%% more-indented) line.
+folds_into_regular_line([A, B | Rest], Indent) ->
+    (more_indented(A, Indent) andalso regular_line(B, Indent)) orelse
+        folds_into_regular_line([B | Rest], Indent);
+folds_into_regular_line(_, _Indent) ->
+    false.
+
+regular_line(L, Indent) ->
+    string:trim(L, both, " ") =/= [] andalso not more_indented(L, Indent).
+
+%% `---` or `...` at the start of a line, followed by a blank or the line end:
+%% `---text` is content, not a marker.
+document_marker([A, A, A | Rest]) when A =:= $-; A =:= $. ->
+    Rest =:= [] orelse hd(Rest) =:= $\s orelse hd(Rest) =:= $\t;
+document_marker(_) ->
+    false.
+
+%% Text after the indentation starts with a blank: a more-indented line.
+more_indented(L, Indent) ->
+    case lists:nthtail(min(Indent, length(L)), L) of
+        [C | _] -> C =:= $\s orelse C =:= $\t;
+        [] -> false
+    end.
+
+ends_in_blank_line_without_break(Content, Line, Lines) ->
+    case Content of
+        [] ->
+            false;
+        _ ->
+            Last = lists:last(Content),
+            ReachesEnd = Line + length(Content) =:= tuple_size(Lines),
+            NoBreak = element(tuple_size(Lines), Lines) =:= Last,
+            ReachesEnd andalso NoBreak andalso Last =/= [] andalso
+                string:trim(Last, both, " \t") =:= []
+    end.
+
+-spec unsupported(atom(), binary(), pos_integer()) -> no_return().
+unsupported(Selector, Feature, Line) ->
+    Error0 = beamtalk_error:new(unsupported_construct, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, #{
+        feature => beamtalk_primitive:string_from_binary(Feature), line => Line
+    }),
+    Error3 = beamtalk_error:with_hint(
+        Error2,
+        <<"Unsupported YAML construct: ", Feature/binary>>
+    ),
+    throw({yaml_unsupported, Error3}).
 
 %%% ============================================================================
 %%% Internal Functions — Generation

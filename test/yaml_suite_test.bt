@@ -9,10 +9,15 @@
 //   - an `in.json`: the parsed documents must equal the JSON documents;
 //   - neither: the input must parse (the case has no JSON to compare to).
 //
-// Cases that do not pass yet are listed in test/yaml-test-suite/known-failures.txt.
-// The test fails on a regression (a case fails that is not listed) and on a stale
-// list (a listed case now passes), so the list can only shrink. The observed
-// failures are written to _build/yaml-suite-failures.txt for refreshing the list.
+// The expected result of every case that does not pass is listed, with its
+// outcome, in test/yaml-test-suite/known-failures.txt. The outcomes are:
+// "accepted invalid input", "rejected valid input", "unsupported construct" (valid
+// input that yamerl gets wrong, which Yaml raises an `unsupported_construct` error
+// for) and "wrong value". The test compares every case's observed outcome with the
+// list, so it fails when a case that passes today regresses, when a listed case
+// changes outcome or starts passing, and on any silent "wrong value" at all. The
+// observed failures are written to _build/yaml-suite-failures.txt for refreshing
+// the list.
 
 TestCase subclass: YamlSuiteTest
 
@@ -92,7 +97,7 @@ TestCase subclass: YamlSuiteTest
     yaml := (File readAll: (dir ++ "/in.yaml")) unwrap
     outcome := Result tryDo: [Yaml parseAll: yaml]
     outcome match: [
-      Result error: e -> "crashed";
+      Result error: _ -> "crashed";
       Result ok: parsed -> self checkParsed: parsed dir: dir
     ]
 
@@ -101,10 +106,16 @@ TestCase subclass: YamlSuiteTest
       ifTrue: [parsed isError ifTrue: [nil] ifFalse: ["accepted invalid input"]]
       ifFalse: [
         parsed match: [
-          Result error: _ -> "rejected valid input";
+          Result error: e -> self rejection: e;
           Result ok: docs -> self compare: docs dir: dir
         ]
       ]
+
+  // A valid input that was refused: raised as unsupported, or just rejected.
+  class rejection: e -> String =>
+    e kind =:= #unsupported_construct
+      ifTrue: ["unsupported construct"]
+      ifFalse: ["rejected valid input"]
 
   class compare: docs dir: dir :: String -> String | Nil =>
     (File exists: (dir ++ "/in.json"))
@@ -114,10 +125,11 @@ TestCase subclass: YamlSuiteTest
         (self same: (self normalize: docs) as: expected) ifTrue: [nil] ifFalse: ["wrong value"]
       ]
 
+  // The expected-results list, as "<id> <outcome>" entries (for example
+  // "F6MC unsupported construct").
   class knownFailures -> List(String) =>
     text := (File readAll: (self suiteDir ++ "/known-failures.txt")) unwrap
-    ((text lines collect: [:l | (l splitOn: "#") first trim]) reject: [:l | l isEmpty])
-      collect: [:l | (l splitOn: " ") first]
+    (text lines collect: [:l | (l splitOn: "#") first trim]) reject: [:l | l isEmpty]
 
   testSuiteMatchesKnownFailures =>
     dirs := self class caseDirs: self class suiteDir
@@ -126,7 +138,6 @@ TestCase subclass: YamlSuiteTest
       (self class check: d)
         ifNotNil: [:why | failed := failed ++ #((self class caseId: d) ++ " " ++ why)]
     ]
-    ids := failed collect: [:l | (l splitOn: " ") first]
     File mkdirAll: "_build"
     File
       writeAll: "_build/yaml-suite-failures.txt"
@@ -134,5 +145,7 @@ TestCase subclass: YamlSuiteTest
     known := self class knownFailures
     self assert: dirs size equals: 402
     self assert: (failed select: [:l | l endsWith: " crashed"]) equals: #()
-    self assert: (ids reject: [:i | known includes: i]) equals: #()
-    self assert: (known reject: [:i | ids includes: i]) equals: #()
+    self assert: (failed select: [:l | l endsWith: " wrong value"]) equals: #()
+    self assert: (known select: [:l | l endsWith: " wrong value"]) equals: #()
+    self assert: (failed reject: [:l | known includes: l]) equals: #()
+    self assert: (known reject: [:l | failed includes: l]) equals: #()
