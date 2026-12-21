@@ -7,12 +7,14 @@
 /// true/false, and null/~ becomes nil — see `Yaml`'s class comment for the
 /// full mapping.
 type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
-/// The limits of one parse, for `Yaml parse:options:` and its siblings:
-/// `#timeout` in milliseconds and `#maxHeapWords`, the heap the parse may hold,
+/// The settings of one parse, for `Yaml parse:options:` and its siblings.
+/// Its limits are `#timeout` in milliseconds and `#maxHeapWords`, the heap the parse may hold,
 /// in words of 8 bytes. Both are positive Integers; any other key raises. The
 /// defaults grow with the text: `#timeout` is 2000 plus 1 per KB, and
 /// `#maxHeapWords` is 64 per byte, from 64000000 (about 512 MB) to 256000000.
-type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer}
+/// `#uniqueKeys => true` makes a repeated mapping key an error (default false:
+/// the last value wins).
+type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer, ?#uniqueKeys => Boolean}
 
 /// Yaml — YAML parsing and generation.
 ///
@@ -39,6 +41,34 @@ type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer}
 /// on some malformed input, and nested aliases expand to gigabytes). A parse
 /// that passes a limit answers a `Result error:` whose `kind` is `timeout` or
 /// `memory_limit`; a large valid document needs a larger `YamlParseOptions`.
+///
+/// ## Errors
+///
+/// An error for text that does not parse has `kind` `parse_error`, and its
+/// `details` hold `#line` (the first line is 1), `#message` (a String) and,
+/// when known, `#column`. This also covers what is found after the text has
+/// been read, such as an unknown alias or tag. Where the parser crashes on
+/// malformed input, the line is the one it had reached. `details` also hold
+/// yamerl's own `#reason`, which may quote the text.
+///
+/// ## Duplicate keys
+///
+/// YAML requires the keys of a mapping to be unique. By default a repeated key
+/// is accepted and its last value wins. With `#uniqueKeys => true` it is an
+/// error of `kind` `duplicate_key`: `details` hold `#duplicates`, a List with a
+/// Dictionary of `#key`, `#line` and `#column` for every repeat in the whole
+/// text, in order, and the first one's three entries. If the text also fails to
+/// parse, that error carries `#duplicates` for those found before it. `#key`
+/// is the key's text up to the first `=` or `:`, so that a value written into a
+/// key by mistake is not printed. Keys are the same when they read as the same
+/// value (`a` and `"a"`, but not `1` and `"1"`). Keys that are lists or
+/// mappings are not compared.
+///
+/// ## Empty documents
+///
+/// `parse:` answers nil both for text with no document and for a null one.
+/// `parseAll:` tells them apart: `#()` for empty or comment-only text,
+/// `#(nil)` for `~` or a bare `---`.
 ///
 /// ## The `asYaml` Convention
 ///

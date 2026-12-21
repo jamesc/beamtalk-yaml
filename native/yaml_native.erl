@@ -196,19 +196,19 @@ raises.
 -spec 'parse:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
 'parse:options:'(Yaml, Options) ->
     Selector = 'parse:options:',
-    parse_first(text(Yaml, Selector), Selector, limits(Options, Selector)).
+    parse_first(text(Yaml, Selector), Selector, options(Options, Selector)).
 
 -doc "`parseAll:` with the limits of this call (see `'parse:options:'/2`).".
 -spec 'parseAll:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
 'parseAll:options:'(Yaml, Options) ->
     Selector = 'parseAll:options:',
-    parse_all(text(Yaml, Selector), Selector, limits(Options, Selector)).
+    parse_all(text(Yaml, Selector), Selector, options(Options, Selector)).
 
 -doc "`parseFile:` with the limits of this call (see `'parse:options:'/2`).".
 -spec 'parseFile:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
 'parseFile:options:'(Path, Options) ->
     Selector = 'parseFile:options:',
-    parse_file(text(Path, Selector), Selector, Selector, limits(Options, Selector)).
+    parse_file(text(Path, Selector), Selector, Selector, options(Options, Selector)).
 
 parse_first(YamlStr, Selector, Limits) ->
     Convert = fun
@@ -246,12 +246,16 @@ text(_, Selector) ->
     Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
     beamtalk_error:raise(Error2).
 
-%% The limits `Options` sets; `default_limits/1` supplies the others.
-limits(Options, Selector) when is_map(Options) ->
+%% The settings `Options` holds; `default_options/1` supplies the others.
+options(Options, Selector) when is_map(Options) ->
     maps:fold(
         fun
             ('$beamtalk_class', _, Limits) ->
                 Limits;
+            (uniqueKeys, Value, Limits) when is_boolean(Value) ->
+                Limits#{uniqueKeys => Value};
+            (uniqueKeys = Key, _, _) ->
+                raise_option_error(type_error, Selector, Key, "must be a Boolean");
             (Key, Value, Limits) when Key =:= timeout; Key =:= maxHeapWords ->
                 case is_integer(Value) andalso Value > 0 of
                     true ->
@@ -264,13 +268,13 @@ limits(Options, Selector) when is_map(Options) ->
                     argument_error,
                     Selector,
                     Key,
-                    "is not an option: use #timeout or #maxHeapWords"
+                    "is not an option: use #timeout, #maxHeapWords or #uniqueKeys"
                 )
         end,
         #{},
         Options
     );
-limits(_, Selector) ->
+options(_, Selector) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, Selector),
     Error2 = beamtalk_error:with_hint(Error1, <<"Options must be a Dictionary">>),
@@ -351,45 +355,144 @@ lazily here.
 -spec parse_yaml_string(binary(), atom(), map(), fun(([term()]) -> term())) ->
     {ok, term()} | {error, #beamtalk_error{}}.
 parse_yaml_string(YamlStr, Selector, Overrides, Convert) ->
-    Limits = maps:merge(default_limits(byte_size(YamlStr)), Overrides),
+    Options = maps:merge(default_options(byte_size(YamlStr)), Overrides),
     case ensure_yamerl_started(Selector) of
         {error, _} = Err ->
             Err;
         ok ->
-            try
-                run_limited(
-                    fun() ->
-                        ok = probe_final_newline(YamlStr, Selector),
-                        Docs = [unwrap_doc(D) || D <- construct(YamlStr, Selector)],
-                        Convert(guard_docs(YamlStr, Docs, Selector))
-                    end,
-                    byte_size(YamlStr),
-                    Limits
-                )
-            of
-                {ok, Value} -> {ok, Value};
-                {limit, Kind} -> {error, limit_error(Kind, Selector, Limits)}
+            #{uniqueKeys := Unique} = Options,
+            Work = fun() -> parse_worker(YamlStr, Selector, Unique, Convert) end,
+            try run_limited(Work, byte_size(YamlStr), Options) of
+                {ok, Result} -> Result;
+                {limit, Kind} -> {error, limit_error(Kind, Selector, Options)}
             catch
-                throw:{yaml_unsupported, Unsupported} ->
-                    {error, Unsupported};
-                error:#{error := #beamtalk_error{} = Error} ->
-                    {error, Error};
-                throw:{yamerl_exception, _} = Ex ->
-                    {error, invalid_yaml(Selector, Ex)};
                 _:Reason ->
-                    {error, invalid_yaml(Selector, Reason)}
+                    {error, invalid_yaml(Selector, Reason, YamlStr)}
             end
     end.
 
-invalid_yaml(Selector, Reason) ->
+%% Runs in the throwaway process of `run_limited/3`. What the token functions
+%% found (duplicate keys, the line reached) is in its process dictionary, so
+%% failures are turned into errors here.
+parse_worker(YamlStr, Selector, Unique, Convert) ->
+    try
+        ok = probe_final_newline(YamlStr, Selector),
+        Docs = [unwrap_doc(D) || D <- construct(YamlStr, Selector, Unique)],
+        Convert(guard_docs(YamlStr, Docs, Selector))
+    of
+        Value ->
+            case duplicates() of
+                [] -> {ok, Value};
+                Duplicates -> {error, duplicate_key_error(Selector, Duplicates)}
+            end
+    catch
+        throw:{yaml_unsupported, Unsupported} ->
+            {error, with_duplicates(Unsupported)};
+        error:#{error := #beamtalk_error{} = Error} ->
+            {error, with_duplicates(Error)};
+        _:Reason ->
+            {error, with_duplicates(invalid_yaml(Selector, Reason, YamlStr))}
+    end.
+
+%% A `parse_error` for text yamerl rejected or crashed on. Its details hold the
+%% `line` and `message` (and `column`, when yamerl gives one).
+invalid_yaml(Selector, Reason, Source) ->
+    Where = #{line := Line, message := Message} = problem(Reason, Source),
     Error0 = beamtalk_error:new(parse_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, Selector),
-    Error2 = beamtalk_error:with_details(Error1, #{reason => Reason}),
-    beamtalk_error:with_hint(Error2, <<"Check that the string is valid YAML">>).
+    Error2 = beamtalk_error:with_details(Error1, Where#{
+        message := beamtalk_primitive:string_from_binary(Message),
+        reason => Reason
+    }),
+    Hint = io_lib:format("Line ~b: ~ts. Check that the string is valid YAML", [Line, Message]),
+    beamtalk_error:with_hint(Error2, unicode:characters_to_binary(Hint)).
 
-default_limits(TextBytes) ->
+problem({yamerl_exception, [_ | _] = Errors}, Source) ->
+    Fatal = [E || #yamerl_parsing_error{type = error} = E <- Errors],
+    #yamerl_parsing_error{text = Text, line = Line, column = Column, extra = Extra} =
+        hd(Fatal ++ Errors),
+    Message = shorten_quoted(unicode:characters_to_binary(Text)),
+    case is_integer(Line) of
+        true when is_integer(Column) ->
+            #{line => Line, column => Column, message => Message};
+        true ->
+            #{line => Line, message => Message};
+        false ->
+            #{line => line_of_byte(Extra, Source), message => Message}
+    end;
+problem(_Crash, _Source) ->
+    %% yamerl crashed, so it names no place: the line it had got to.
+    Line =
+        case get(yaml_line) of
+            undefined -> 1;
+            Reached -> Reached
+        end,
+    #{
+        line => Line,
+        message => <<
+            "the YAML parser could not read this text "
+            "(look for a tab or a control character)"
+        >>
+    }.
+
+%% The line of the byte that an encoding error names.
+line_of_byte(Extra, Source) ->
+    case lists:keyfind(byte, 1, Extra) of
+        {byte, N} ->
+            Before = binary:part(Source, 0, max(0, min(N - 1, byte_size(Source)))),
+            1 + length(binary:matches(Before, <<"\n">>));
+        false ->
+            1
+    end.
+
+%% yamerl quotes aliases and tags from the text in its messages. A name there
+%% may hold a value by mistake (`TOKEN=abc`), so it is cut like a key is.
+shorten_quoted(Message) ->
+    case binary:split(Message, <<"\"">>, [global]) of
+        [_] ->
+            Message;
+        Parts ->
+            iolist_to_binary(
+                lists:join($", [
+                    case N rem 2 of
+                        0 -> key_name(Part);
+                        1 -> Part
+                    end
+                 || {N, Part} <- lists:enumerate(Parts)
+                ])
+            )
+    end.
+
+%% A key as errors name it: up to the first `=` or `:`, so that `TOKEN=abc`
+%% written where `TOKEN: abc` was meant does not print the value.
+key_name(Key) ->
+    hd(binary:split(Key, [<<"=">>, <<":">>])).
+
+duplicates() ->
+    case get(yaml_duplicates) of
+        undefined -> [];
+        Found -> lists:reverse(Found)
+    end.
+
+duplicate_key_error(Selector, [First | _] = Duplicates) ->
+    #{key := {beamtalk_string, Key}, line := Line} = First,
+    Error0 = beamtalk_error:new(duplicate_key, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, First#{duplicates => Duplicates}),
+    Hint = io_lib:format("Line ~b: duplicate mapping key \"~ts\"", [Line, Key]),
+    beamtalk_error:with_hint(Error2, unicode:characters_to_binary(Hint)).
+
+%% Duplicate keys found before a parse failed are reported with the failure.
+with_duplicates(#beamtalk_error{details = Details} = Error) ->
+    case duplicates() of
+        [] -> Error;
+        Found -> beamtalk_error:with_details(Error, Details#{duplicates => Found})
+    end.
+
+default_options(TextBytes) ->
     Words = max(?MIN_DEFAULT_HEAP_WORDS, TextBytes * ?HEAP_WORDS_PER_BYTE),
     #{
+        uniqueKeys => false,
         timeout => ?BASE_TIMEOUT_MS + TextBytes div ?TIMEOUT_BYTES_PER_MS,
         maxHeapWords => min(Words, ?MAX_DEFAULT_HEAP_WORDS)
     }.
@@ -429,9 +532,10 @@ probe_final_newline(YamlStr, Selector) ->
             beamtalk_primitive:is_utf8(YamlStr),
     case Probe of
         true ->
-            _ = construct(<<YamlStr/binary, $\n>>, Selector),
+            _ = construct(<<YamlStr/binary, $\n>>, Selector, false),
             %% Set by the token function; the real parse must not see it.
             _ = erase(yaml_stream_end),
+            _ = erase(yaml_line),
             ok;
         false ->
             ok
@@ -550,8 +654,8 @@ ensure_yamerl_started(Selector) ->
 %%% "multiple anchor properties" (`&x [&y 1]`). That report is wrong for an
 %%% anchor already handed over, so it is ignored.
 
--spec construct(binary(), atom()) -> list().
-construct(YamlStr, Selector) ->
+-spec construct(binary(), atom(), boolean()) -> list().
+construct(YamlStr, Selector, Unique) ->
     Constr = yamerl_constr:new(string, [{detailed_constr, true}]),
     %% Only text with an `&` can hold an anchor.
     Lines =
@@ -559,9 +663,15 @@ construct(YamlStr, Selector) ->
             nomatch -> {};
             _ -> source_lines(YamlStr)
         end,
+    %% The duplicate key check sees the tokens as the constructor gets them.
+    Receiver =
+        case Unique of
+            true -> key_fun(yamerl_parser:get_token_fun(Constr), [], #{});
+            false -> yamerl_parser:get_token_fun(Constr)
+        end,
     Hooked = yamerl_parser:set_token_fun(
         Constr,
-        anchor_fun(yamerl_parser:get_token_fun(Constr), #{
+        anchor_fun(Receiver, #{
             lines => Lines,
             anchors => flow_anchors(Lines),
             %% Positions of the anchors already handed over.
@@ -627,7 +737,8 @@ anchor_fun(Fun, State) ->
             put(yaml_stream_end, {Next, maps:get(moved, State)}),
             {ok, anchor_fun(Next, State)};
         (Token) ->
-            {Line, Column} = Position = {element(2, Token), element(3, Token)},
+            {Line, Column} = {element(2, Token), element(3, Token)},
+            _ = put(yaml_line, Line),
             {Fun1, State1} =
                 case anchor_for(Token, State) of
                     {AnchorColumn, AnchorLine, Name} ->
@@ -646,6 +757,132 @@ anchor_fun(Fun, State) ->
                 anchor_fun(feed(Fun1, Token), State1#{
                     furthest := max(Furthest, {Line, Column}), anchored := false
                 })}
+    end.
+
+%%% Duplicate mapping keys. yamerl keeps the last value of a repeated key, so
+%%% the keys are compared as their tokens go past. `Stack` holds the open
+%%% collections: `seq`, or `{map, ExpectingKey, KeysSeen}`. `Anchors` maps an
+%%% anchor name to the scalar it names, for a key written as an alias; an
+%%% anchor on its way to its node is held under `pending`. Keys that are
+%%% themselves lists or mappings are not compared.
+key_fun(Fun, Stack, Anchors) ->
+    fun
+        (Query) when is_atom(Query) ->
+            Fun(Query);
+        (Token) ->
+            {Stack1, Anchors1} = scan_key(Token, Stack, Anchors),
+            {ok, key_fun(feed(Fun, Token), Stack1, Anchors1)}
+    end.
+
+scan_key(#yamerl_doc_start{}, _Stack, _Anchors) ->
+    {[], #{}};
+scan_key(#yamerl_anchor{name = Name}, Stack, Anchors) ->
+    {Stack, Anchors#{pending => Name}};
+scan_key(#yamerl_collection_start{kind = Kind}, Stack, Anchors) ->
+    Frame =
+        case Kind of
+            mapping -> {map, false, #{}};
+            sequence -> seq
+        end,
+    %% An anchor on a collection replaces an earlier scalar of that name.
+    Anchors1 =
+        case maps:take(pending, Anchors) of
+            {Name, Rest} -> maps:remove(Name, Rest);
+            error -> Anchors
+        end,
+    {[Frame | key_taken(Stack)], Anchors1};
+scan_key(#yamerl_collection_end{}, [_ | Stack], Anchors) ->
+    {Stack, Anchors};
+scan_key(#yamerl_mapping_key{}, [{map, _, Seen} | Stack], Anchors) ->
+    {[{map, true, Seen} | Stack], Anchors};
+scan_key(#yamerl_mapping_value{}, Stack, Anchors) ->
+    {key_taken(Stack), Anchors};
+scan_key(#yamerl_scalar{line = Line, column = Column} = Token, Stack, Anchors) ->
+    Scalar = {key_identity(Token), Token#yamerl_scalar.text},
+    Anchors1 =
+        case maps:take(pending, Anchors) of
+            {Name, Rest} -> Rest#{Name => Scalar};
+            error -> Anchors
+        end,
+    {compare_key(Scalar, Line, Column, Stack), Anchors1};
+scan_key(#yamerl_alias{name = Name, line = Line, column = Column}, Stack, Anchors) ->
+    case Anchors of
+        #{Name := Scalar} -> {compare_key(Scalar, Line, Column, Stack), Anchors};
+        _ -> {key_taken(Stack), Anchors}
+    end;
+scan_key(_Token, Stack, Anchors) ->
+    {Stack, Anchors}.
+
+key_taken([{map, true, Seen} | Stack]) -> [{map, false, Seen} | Stack];
+key_taken(Stack) -> Stack.
+
+compare_key({Identity, Text}, Line, Column, [{map, true, Seen} | Stack]) ->
+    case Seen of
+        #{Identity := true} ->
+            Found = #{
+                key => beamtalk_primitive:string_from_binary(
+                    key_name(unicode:characters_to_binary(Text))
+                ),
+                line => Line,
+                column => Column
+            },
+            _ = put(yaml_duplicates, [Found | reversed_duplicates()]),
+            ok;
+        _ ->
+            ok
+    end,
+    [{map, false, Seen#{Identity => true}} | Stack];
+compare_key(_Scalar, _Line, _Column, Stack) ->
+    Stack.
+
+reversed_duplicates() ->
+    case get(yaml_duplicates) of
+        undefined -> [];
+        Found -> Found
+    end.
+
+%% Two keys are the same when they read as the same value: `a` and `"a"`, or
+%% `1` and `0x1`, but not `1` and `"1"`.
+key_identity(#yamerl_scalar{tag = #yamerl_tag{uri = Uri}, text = Text}) when
+    Uri =:= {non_specific, "!"}; Uri =:= "tag:yaml.org,2002:str"
+->
+    {string, Text};
+key_identity(#yamerl_scalar{text = Text}) when
+    Text =:= ""; Text =:= "~"; Text =:= "null"; Text =:= "Null"; Text =:= "NULL"
+->
+    null;
+key_identity(#yamerl_scalar{text = Text}) when
+    Text =:= "true"; Text =:= "True"; Text =:= "TRUE"
+->
+    true;
+key_identity(#yamerl_scalar{text = Text}) when
+    Text =:= "false"; Text =:= "False"; Text =:= "FALSE"
+->
+    false;
+key_identity(#yamerl_scalar{text = [First | _] = Text}) when
+    First >= $0, First =< $9; First =:= $+; First =:= $-; First =:= $.
+->
+    %% yamerl's own integer reading; a float, which is rarer, is left to it too.
+    case yamerl_node_int:string_to_integer(Text) of
+        error -> float_identity(Text);
+        Integer -> Integer
+    end;
+key_identity(#yamerl_scalar{text = Text}) ->
+    {string, Text}.
+
+float_identity(Text) ->
+    Shape =
+        "^[-+]?((\\.[0-9]+|[0-9]+(\\.[0-9]*)?)([eE][-+]?[0-9]+)?|\\.(inf|Inf|INF|nan|NaN|NAN))$",
+    case re:run(Text, Shape, [{capture, none}, unicode]) of
+        nomatch ->
+            {string, Text};
+        match ->
+            try yamerl_constr:string(unicode:characters_to_binary(Text)) of
+                [Value] when is_number(Value); is_atom(Value) -> Value;
+                _ -> {string, Text}
+            catch
+                _:_ -> {string, Text}
+            end
     end.
 
 %% The anchor in the source that `Token` should have been given, if any.
