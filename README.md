@@ -71,6 +71,15 @@ Yaml generate: nil                          // => null
 |-------|-------------|
 | `Yaml` | Class methods for parsing and generating YAML strings |
 
+## Conformance
+
+beamtalk-yaml runs the official [yaml-test-suite](https://github.com/yaml/yaml-test-suite)
+in CI: **318 of 402 cases pass (79%)**. A case passes when valid input parses to the
+suite's expected JSON and invalid input is rejected with a `Result error:`. The cases
+that fail today are in [known-failures.txt](test/yaml-test-suite/known-failures.txt),
+grouped by YAML feature; most come from the underlying yamerl parser. CI fails if a
+case regresses or if a listed case starts passing, so the list only shrinks.
+
 ## Development
 
 ```bash
