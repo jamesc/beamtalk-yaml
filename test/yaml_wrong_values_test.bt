@@ -81,3 +81,10 @@ TestCase subclass: YamlWrongValuesTest
     self assert: e kind equals: #unsupported_construct
     self assert: e hint equals: "Unsupported YAML construct: tab before a flow collection"
     self assert: (e details at: #line) equals: 1
+
+  // A body line starting with `---` but not a document marker does not end a
+  // block scalar, so a later fold bug in the same scalar is still caught.
+  testDashesInContentDoNotHideFoldBug =>
+    self
+      assert: (self class featureOf: ">\n a\n ---x\n   more\n b\n")
+      equals: "folded block scalar with more-indented lines"

@@ -667,7 +667,7 @@ take_body(Body, Indent, _Parent) ->
     lists:takewhile(
         fun(L) ->
             Blank = string:trim(L, both, " ") =:= [],
-            Marker = lists:prefix("---", L) orelse lists:prefix("...", L),
+            Marker = document_marker(L),
             (not Marker) andalso (Blank orelse leading_spaces(L) >= Indent)
         end,
         Body
@@ -683,6 +683,13 @@ folds_into_regular_line(_, _Indent) ->
 
 regular_line(L, Indent) ->
     string:trim(L, both, " ") =/= [] andalso not more_indented(L, Indent).
+
+%% `---` or `...` at the start of a line, followed by a blank or the line end:
+%% `---text` is content, not a marker.
+document_marker([A, A, A | Rest]) when A =:= $-; A =:= $. ->
+    Rest =:= [] orelse hd(Rest) =:= $\s orelse hd(Rest) =:= $\t;
+document_marker(_) ->
+    false.
 
 %% Text after the indentation starts with a blank: a more-indented line.
 more_indented(L, Indent) ->
