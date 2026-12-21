@@ -20,7 +20,7 @@ TestCase subclass: YamlPropertyTest
     #{#testParseIsTotal => 5000, #testParseIsTotalOnYamlish => 5000}
 
   // Counterexamples found by the properties (BT-6459). yamerl loops forever
-  // on these; `parse:` gives up and answers an error.
+  // on these without a final line break; `parse:` answers an error.
   testUnterminatedFlowWithColonIsAnError =>
     self assert: (Yaml parse: "[:") isError
     self assert: (Yaml parse: "\{:") isError
