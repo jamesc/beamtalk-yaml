@@ -86,5 +86,5 @@ TestCase subclass: YamlWrongValuesTest
   // block scalar, so a later fold bug in the same scalar is still caught.
   testDashesInContentDoNotHideFoldBug =>
     self
-      assert: (self class featureOf: ">\n a\n ---x\n   more\n b\n")
+      assert: (self class featureOf: ">\na\n---x\n  more\nb\n")
       equals: "folded block scalar with more-indented lines"
