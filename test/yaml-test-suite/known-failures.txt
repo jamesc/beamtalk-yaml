@@ -10,14 +10,12 @@
 # a case fails with an outcome not listed here (a regression, or a new silent wrong value),
 # and if a listed case now passes or changes outcome, so edit a line when you fix its case.
 
-# anchors and aliases (9)
+# anchors and aliases (7)
 9KAX rejected valid input  # Various combinations of tags and anchors
 C4HZ rejected valid input  # Spec Example 2.24. Global Tags
 CUP7 rejected valid input  # Spec Example 5.6. Node Property Indicators
 H7J7 accepted invalid input  # Node anchor not indented
-PW8X rejected valid input  # Anchors on Empty Scalars
 SR86 accepted invalid input  # Anchor plus Alias
-SU74 accepted invalid input  # Anchor and alias as mapping key
 UGM3 rejected valid input  # Spec Example 2.27. Invoice
 ZWK4 rejected valid input  # Key with anchor after missing explicit mapping value
 

@@ -1,10 +1,59 @@
 // Copyright 2026 James Casey
 // SPDX-License-Identifier: Apache-2.0
 
-// yamerl attaches the anchor of a same-line flow collection (`&x [1, 2]`) to the
-// next scalar instead of to the collection. `Yaml` puts it back.
+// yamerl attaches the anchor of a same-line flow collection (`&x [1, 2]`), or of
+// an empty node (`a: &x`), to a later node instead. `Yaml` puts it back.
 
 TestCase subclass: YamlAnchorTest
+
+  testAliasToEmptyBlockValue =>
+    self
+      assert: (Yaml parse: "a: &x\nb: 1\nc: *x\n") unwrap
+      equals: #{"a" => nil, "b" => 1, "c" => nil}
+    // Directly followed by the alias.
+    self
+      assert: (Yaml parse: "a: &x\nb: *x\n") unwrap
+      equals: #{"a" => nil, "b" => nil}
+    // The anchor on a line of its own, and after a comment.
+    self
+      assert: (Yaml parse: "a:\n  &x\nb: *x\n") unwrap
+      equals: #{"a" => nil, "b" => nil}
+    self
+      assert: (Yaml parse: "a: &x # c\n# d\n\nb: *x\n") unwrap
+      equals: #{"a" => nil, "b" => nil}
+
+  testAliasToEmptySequenceEntry =>
+    self assert: (Yaml parse: "- &x\n- b\n- *x\n") unwrap equals: #(nil, "b", nil)
+    self assert: (Yaml parse: "- - &x\n- *x\n") unwrap equals: #(#(nil), nil)
+    self assert: (Yaml parse: "- &x\n\n- &y\n- *x\n- *y\n") unwrap equals: #(nil, nil, nil, nil)
+
+  testAliasToEmptyValueInAFlowCollection =>
+    self
+      assert: (Yaml parse: "\{a: &x, b: 1, c: *x}") unwrap
+      equals: #{"a" => nil, "b" => 1, "c" => nil}
+    self
+      assert: (Yaml parse: "[&x, b, *x]") unwrap
+      equals: #(nil, "b", nil)
+    self
+      assert: (Yaml parse: "a: \{k: &x}\nb: c\nd: *x\n") unwrap
+      equals: #{"a" => #{"k" => nil}, "b" => "c", "d" => nil}
+
+  testEmptyAnchoredValueEndingADocument =>
+    self assert: (Yaml parse: "a: &x\n") unwrap equals: #{"a" => nil}
+    self assert: (Yaml parse: "a: &x") unwrap equals: #{"a" => nil}
+    self assert: (Yaml parseAll: "a: &x\n---\nb\n") unwrap equals: #(#{"a" => nil}, "b")
+
+  // Not an empty node: the anchor belongs to what follows it.
+  testAnchorBeforeContentStaysOnIt =>
+    self
+      assert: (Yaml parse: "a: &x\n  b\nc: *x\n") unwrap
+      equals: #{"a" => "b", "c" => "b"}
+    self
+      assert: (Yaml parse: "a: &x\n- b\nc: *x\n") unwrap
+      equals: #{"a" => #("b"), "c" => #("b")}
+    self
+      assert: (Yaml parse: "a:\n&x b: 1\nc: *x\n") unwrap
+      equals: #{"a" => nil, "b" => 1, "c" => "b"}
 
   testAliasToFlowSequence =>
     self
@@ -124,7 +173,7 @@ TestCase subclass: YamlAnchorTest
     (Yaml parse: text) match: [
       Result error: e -> [
         self assert: e kind equals: #unsupported_construct
-        self assert: (e details at: #feature) equals: "anchor on a flow collection"
+        self assert: (e details at: #feature) equals: "anchor that cannot be placed"
         self assert: (e details at: #line) equals: 4
       ] value;
       Result ok: v -> self fail: "answered {v printString}"
