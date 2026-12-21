@@ -278,7 +278,8 @@ parse_fast_yaml(YamlStr, Selector) ->
     end.
 
 -spec fast_value(term(), atom()) -> term().
-fast_value(undefined, _Selector) -> nil;
+fast_value(undefined, _Selector) ->
+    nil;
 fast_value(V, _Selector) when is_boolean(V); is_integer(V); is_float(V) -> V;
 fast_value(V, Selector) when is_binary(V) -> string_node(unicode:characters_to_list(V), Selector);
 fast_value(V, Selector) when is_list(V) -> [fast_value(X, Selector) || X <- V];
