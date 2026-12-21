@@ -54,6 +54,19 @@ TestCase subclass: YamlLimitsTest
       kind: #timeout
       option: "#timeout"
 
+  // A valid file of about 640 KB must fit the default heap. It takes most of
+  // the default 2 s, so the time limit is raised to keep slow machines out.
+  testALargeValidDocumentFitsTheDefaultHeap =>
+    text := ((1 to: 20000) collect: [:i | "- \{name: item{i}, value: {i}}"]) join: $\n asString
+    self assert: text size > 600000
+    r := Yaml parse: text options: #{#timeout => 30000}
+    self assert: r isOk
+    count := r unwrap match: [
+      docs :: List -> docs size;
+      _ -> 0
+    ]
+    self assert: count equals: 20000
+
   testHeapLimit =>
     text := self entries: 2000
     self

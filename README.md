@@ -61,19 +61,26 @@ of its own with a time limit and a heap limit. `parse:options:`,
 `parseAll:options:` and `parseFile:options:` set them for one call:
 
 ```beamtalk
-(Yaml parse: text options: #{#timeout => 5000, #maxHeapWords => 40000000}) unwrap
+(Yaml parse: text options: #{#timeout => 5000, #maxHeapWords => 100000000}) unwrap
 ```
 
 | Option          | Default  | Meaning                                                 |
 |-----------------|----------|---------------------------------------------------------|
 | `#timeout`      | 2000     | Time limit in milliseconds                              |
-| `#maxHeapWords` | 20000000 | Heap the parse may hold, in 8-byte words (about 160 MB) |
+| `#maxHeapWords` | 64000000 | Heap the parse may hold, in 8-byte words (about 512 MB) |
 
 A parse that passes a limit answers a `Result error:` whose `kind` is `timeout`
 or `memory_limit`, unlike invalid YAML (`parse_error`). Raise the limit named in
-the error to read a large valid document: with the defaults, files of a few
-hundred kilobytes parse, and one of 640 KB with 20,000 entries needs more heap.
-An unknown option, or a value that is not a positive Integer, raises.
+the error to read a large valid document. With the defaults, an ordinary large
+file reaches the time limit before the heap limit. The exception is a `|` block
+scalar of more than about 1.6 MB, which needs a larger `#maxHeapWords`.
+An unknown option, or a value that is not a positive Integer, raises. A
+value beyond what the runtime accepts (a timeout of more than about 49 days, or
+a heap of fewer than 1000 words) is moved to the nearest one it does.
+
+Text of up to 64 KiB with no final line break is parsed twice (once with a line
+break added, to reject unfinished input at once), and both count towards
+`#timeout`.
 
 ## Type Mapping
 

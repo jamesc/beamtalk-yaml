@@ -47,9 +47,11 @@ and heap limits of one call (see `run_limited/2`).
 -export(['parse:options:'/2, 'parseAll:options:'/2, 'parseFile:options:'/2]).
 -export([parse/2, parseAll/2, parseFile/2]).
 
-%% A parse is stopped after 2 s, or once it holds more than 20 million heap
-%% words (about 160 MB), unless the caller's options say otherwise.
--define(DEFAULT_LIMITS, #{timeout => 2000, maxHeapWords => 20000000}).
+%% A parse is stopped after 2 s, or once it holds more than 64 million heap
+%% words (about 512 MB), unless the caller's options say otherwise. The heap
+%% default is above what the largest ordinary valid files finishing within 2 s
+%% need, so that they are stopped by the time limit and not by memory.
+-define(DEFAULT_LIMITS, #{timeout => 2000, maxHeapWords => 64000000}).
 %% The largest values `receive ... after` and `max_heap_size` accept (with room
 %% for the watchdog's margin), and the smallest heap `spawn_opt` accepts.
 -define(MAX_TIMEOUT_MS, 16#FFFFF000).
@@ -59,6 +61,11 @@ and heap limits of one call (see `run_limited/2`).
 %% `probe_final_newline/2`), which parses it twice. A longer unfinished text
 %% waits for the time limit instead of costing valid ones half of it.
 -define(MAX_PROBE_BYTES, 65536).
+%% The worker's initial heap, in words per byte of text, up to a ceiling (64
+%% MB). Without it, garbage collection copies the growing tree over and over,
+%% and a large document takes two or three times as long.
+-define(INITIAL_WORDS_PER_BYTE, 12).
+-define(MAX_INITIAL_HEAP_WORDS, 8000000).
 
 -include_lib("beamtalk_runtime/include/beamtalk.hrl").
 -include_lib("kernel/include/logger.hrl").
@@ -351,6 +358,7 @@ parse_yaml_string(YamlStr, Selector, Limits, Convert) ->
                         Docs = [unwrap_doc(D) || D <- construct(YamlStr, Selector)],
                         Convert(guard_docs(YamlStr, Docs, Selector))
                     end,
+                    byte_size(YamlStr),
                     Limits
                 )
             of
@@ -422,8 +430,14 @@ probe_final_newline(YamlStr, Selector) ->
 %% throwaway process with a time and a heap limit, so any text gets an answer.
 %% A worker's own exception is re-raised here. The worker also kills itself
 %% at the deadline, so it cannot outlive a caller that dies mid-parse.
--spec run_limited(fun(() -> term()), map()) -> {ok, term()} | {limit, timeout | memory_limit}.
-run_limited(Work, #{timeout := TimeoutMs, maxHeapWords := MaxHeapWords}) ->
+-spec run_limited(fun(() -> term()), non_neg_integer(), map()) ->
+    {ok, term()} | {limit, timeout | memory_limit}.
+run_limited(Work, TextBytes, #{timeout := TimeoutMs, maxHeapWords := MaxHeapWords}) ->
+    %% A quarter of the limit at most: `spawn_opt` rounds the size up, and
+    %% refuses one above `max_heap_size`.
+    InitialWords = lists:min([
+        TextBytes * ?INITIAL_WORDS_PER_BYTE, ?MAX_INITIAL_HEAP_WORDS, MaxHeapWords div 4
+    ]),
     Parent = self(),
     Ref = make_ref(),
     {Pid, MRef} = spawn_opt(
@@ -437,7 +451,11 @@ run_limited(Work, #{timeout := TimeoutMs, maxHeapWords := MaxHeapWords}) ->
                 end,
             Parent ! {Ref, Result}
         end,
-        [monitor, {max_heap_size, #{size => MaxHeapWords, kill => true, error_logger => false}}]
+        [
+            monitor,
+            {min_heap_size, InitialWords},
+            {max_heap_size, #{size => MaxHeapWords, kill => true, error_logger => false}}
+        ]
     ),
     receive
         {Ref, {ok, Value}} ->

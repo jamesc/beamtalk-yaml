@@ -9,7 +9,7 @@
 type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
 /// The limits of one parse, for `Yaml parse:options:` and its siblings:
 /// `#timeout` in milliseconds (default 2000) and `#maxHeapWords`, the heap the
-/// parse may hold, in words of 8 bytes (default 20000000, about 160 MB). Both
+/// parse may hold, in words of 8 bytes (default 64000000, about 512 MB). Both
 /// are positive Integers. Any other key raises.
 type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer}
 
@@ -117,7 +117,7 @@ sealed typed Object subclass: Yaml native: yaml_native
   ///
   /// ## Examples
   /// ```beamtalk
-  /// (Yaml parseAll: "42" options: #{#maxHeapWords => 40000000}) unwrap   // => #(42)
+  /// (Yaml parseAll: "42" options: #{#maxHeapWords => 100000000}) unwrap   // => #(42)
   /// ```
   class parseAll: yamlString :: String
       options: options :: YamlParseOptions -> Result(List(YamlValue), Error) =>
