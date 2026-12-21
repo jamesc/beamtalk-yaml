@@ -53,6 +53,28 @@ Yaml generate: nil                          // => null
 (Yaml parseFile: "config.yaml") unwrap
 ```
 
+### Limits
+
+yamerl loops forever on some malformed text (`a: [:`), and nested aliases can
+expand a few hundred bytes to gigabytes. Each parse therefore runs in a process
+of its own with a time limit and a heap limit. `parse:options:`,
+`parseAll:options:` and `parseFile:options:` set them for one call:
+
+```beamtalk
+(Yaml parse: text options: #{#timeout => 5000, #maxHeapWords => 40000000}) unwrap
+```
+
+| Option          | Default  | Meaning                                                 |
+|-----------------|----------|---------------------------------------------------------|
+| `#timeout`      | 2000     | Time limit in milliseconds                              |
+| `#maxHeapWords` | 20000000 | Heap the parse may hold, in 8-byte words (about 160 MB) |
+
+A parse that passes a limit answers a `Result error:` whose `kind` is `timeout`
+or `memory_limit`, unlike invalid YAML (`parse_error`). Raise the limit named in
+the error to read a large valid document: with the defaults, files of a few
+hundred kilobytes parse, and one of 640 KB with 20,000 entries needs more heap.
+An unknown option, or a value that is not a positive Integer, raises.
+
 ## Type Mapping
 
 | YAML          | Beamtalk     |

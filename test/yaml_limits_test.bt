@@ -1,0 +1,151 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// The time and memory limits of a parse (BT-6717).
+
+TestCase subclass: YamlLimitsTest
+
+  class propertyCases -> Dictionary => #{#testFlowPunctuationNeverHangs => 2000}
+
+  // yamerl loops on these when they have no final line break.
+  unfinished => #("a: [:", "\{[" ++ $\t asString ++ ":", "&x [:")
+
+  // A syntax error, not the `timeout` that waiting out the loop would answer.
+  testUnfinishedInputAnswersASyntaxError =>
+    file := "_build/yaml_limits_test.yaml"
+    options := #{#timeout => 4000}
+    self unfinished do: [:text |
+      File writeAll: file contents: text
+      self assertSyntaxError: (Yaml parse: text options: options)
+      self assertSyntaxError: (Yaml parseAll: text options: options)
+      self assertSyntaxError: (Yaml parseFile: file options: options)
+      self assertSyntaxError: (Yaml parse: text)
+      self assertSyntaxError: (Yaml parseAll: text)
+      self assertSyntaxError: (Yaml parseFile: file)
+    ]
+    File delete: file
+
+  testAddingTheLineBreakDoesNotChangeAValue =>
+    newline := $\n asString
+    self
+      assert: (Yaml parse: "a: |+" ++ newline ++ "  x") unwrap
+      equals: #{"a" => "x"}
+    self
+      assert: (Yaml parse: "a: >+" ++ newline ++ "  x") unwrap
+      equals: #{"a" => "x"}
+    self
+      assert: (Yaml parse: "a: |+" ++ newline ++ "  x" ++ newline) unwrap
+      equals: #{"a" => "x" ++ newline}
+
+  testNestedAliasesStopAtTheMemoryLimit =>
+    self
+      assertLimit: (Yaml parse: (self nestedAliases: 7))
+      kind: #memory_limit
+      option: "#maxHeapWords"
+
+  testTimeLimit =>
+    text := self entries: 2000
+    self
+      assertLimit: (Yaml parse: text options: #{#timeout => 1})
+      kind: #timeout
+      option: "#timeout"
+    self
+      assertLimit: (Yaml parseAll: text options: #{#timeout => 1})
+      kind: #timeout
+      option: "#timeout"
+
+  testHeapLimit =>
+    text := self entries: 2000
+    self
+      assertLimit: (Yaml parse: text options: #{#maxHeapWords => 1})
+      kind: #memory_limit
+      option: "#maxHeapWords"
+    self assert: (Yaml parse: text options: #{#maxHeapWords => 40000000}) isOk
+
+  testOptionsReachEveryEntryPoint =>
+    file := "_build/yaml_limits_test.yaml"
+    options := #{#timeout => 60000, #maxHeapWords => 40000000}
+    File writeAll: file contents: "a: 1"
+    self assert: (Yaml parse: "a: 1" options: options) unwrap equals: #{"a" => 1}
+    self assert: (Yaml parseAll: "a: 1" options: options) unwrap equals: #(#{"a" => 1})
+    self assert: (Yaml parseFile: file options: options) unwrap equals: #{"a" => 1}
+    self
+      assertLimit: (Yaml parseFile: file options: #{#maxHeapWords => 1})
+      kind: #memory_limit
+      option: "#maxHeapWords"
+    File delete: file
+    self assert: (Yaml parseFile: file options: #{}) error kind equals: #parse_error
+
+  testAHugeLimitIsAccepted =>
+    huge := 1000000000000000000000000
+    self
+      assert: (Yaml parse: "1" options: #{#timeout => huge, #maxHeapWords => huge}) unwrap
+      equals: 1
+
+  testBadOptionsRaiseNamingTheKey =>
+    self assertBadOption: #{#timout => 5} names: "#timout"
+    self assertBadOption: #{#timeout => 0} names: "#timeout"
+    self assertBadOption: #{#maxHeapWords => -1} names: "#maxHeapWords"
+    self assertBadOption: #{#timeout => 1.5} names: "#timeout"
+    self assertBadOption: #{"timeout" => 5} names: """timeout"""
+
+  // Every one of these must answer, and none may reach a limit.
+  testFlowPunctuationNeverHangs =>
+    self
+      forAll: (Arbitrary
+        listOf: (Arbitrary elements: #(
+          "[",
+          "]",
+          "\{",
+          "}",
+          ":",
+          ",",
+          " ",
+          $\t asString,
+          $\n asString,
+          "-",
+          "?",
+          "&x",
+          "*x",
+          "a"
+        )
+        )
+        maxSize: 12
+      )
+      check: [:parts |
+        text := parts inject: "" into: [:acc :p | acc ++ p]
+        r := Yaml parse: text
+        self assert: (r isOk or: [r error kind =/= #timeout])
+      ]
+
+  assertSyntaxError: result =>
+    self assert: result isError
+    self assert: result error kind equals: #parse_error
+
+  assertLimit: result kind: kind option: option =>
+    self assert: result isError
+    self assert: result error kind equals: kind
+    self assert: (result error hint includesSubstring: option)
+
+  // `options` is Dynamic here so that the checker allows the bad keys.
+  assertBadOption: options names: name =>
+    error := [
+      Yaml parse: "1" options: options
+      nil
+    ] on: Error do: [:e | e]
+    self deny: error isNil
+    self assert: (error hint includesSubstring: name)
+
+  // `count` small mapping entries.
+  entries: count :: Integer -> String =>
+    ((1 to: count) collect: [:i | "- \{n: {i}}"]) join: $\n asString
+
+  // "Billion laughs": each level holds nine aliases of the one before.
+  nestedAliases: levels :: Integer -> String =>
+    newline := $\n asString
+    nine := 1 to: 9
+    lines := (0 to: levels - 1) collect: [:level |
+      item := level =:= 0 ifTrue: ["x"] ifFalse: ["*a{level - 1}"]
+      "a{level}: &a{level}" ++ newline ++ ((nine collect: [:i | "  - {item}"]) join: newline)
+    ]
+    lines join: newline
