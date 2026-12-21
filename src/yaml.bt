@@ -7,6 +7,13 @@
 /// true/false, and null/~ becomes nil — see `Yaml`'s class comment for the
 /// full mapping.
 type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
+/// The limits of one parse, for `Yaml parse:options:` and its siblings:
+/// `#timeout` in milliseconds and `#maxHeapWords`, the heap the parse may hold,
+/// in words of 8 bytes. Both are positive Integers; any other key raises. The
+/// defaults grow with the text: `#timeout` is 2000 plus 1 per KB, and
+/// `#maxHeapWords` is 64 per byte, from 64000000 (about 512 MB) to 256000000.
+type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer}
+
 /// Yaml — YAML parsing and generation.
 ///
 /// Provides class methods for parsing YAML strings into Beamtalk values
@@ -24,6 +31,14 @@ type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
 /// | float         | Float        |
 /// | true/false    | Boolean      |
 /// | null/~        | nil          |
+///
+/// ## Limits
+///
+/// Parsing runs in a process of its own with a time limit and a heap limit, so
+/// that no text can hang the caller or exhaust the node's memory (yamerl loops
+/// on some malformed input, and nested aliases expand to gigabytes). A parse
+/// that passes a limit answers a `Result error:` whose `kind` is `timeout` or
+/// `memory_limit`; a large valid document needs a larger `YamlParseOptions`.
 ///
 /// ## The `asYaml` Convention
 ///
@@ -89,6 +104,26 @@ sealed typed Object subclass: Yaml native: yaml_native
   /// ```
   class parseAll: yamlString :: String -> Result(List(YamlValue), Error) => self delegate
 
+  /// `parse:` with the limits of this call (see `YamlParseOptions`).
+  ///
+  /// ## Examples
+  /// ```beamtalk
+  /// (Yaml parse: "42" options: #{#timeout => 5000}) unwrap   // => 42
+  /// ```
+  class parse: yamlString :: String
+      options: options :: YamlParseOptions -> Result(YamlValue, Error) =>
+    self delegate
+
+  /// `parseAll:` with the limits of this call (see `YamlParseOptions`).
+  ///
+  /// ## Examples
+  /// ```beamtalk
+  /// (Yaml parseAll: "42" options: #{#maxHeapWords => 100000000}) unwrap   // => #(42)
+  /// ```
+  class parseAll: yamlString :: String
+      options: options :: YamlParseOptions -> Result(List(YamlValue), Error) =>
+    self delegate
+
   /// Generate a YAML string from a Beamtalk value (class method).
   ///
   /// Produces valid YAML 1.2 in flow style. Dictionaries become YAML
@@ -127,3 +162,14 @@ sealed typed Object subclass: Yaml native: yaml_native
   /// (Yaml parseFile: "/etc/myapp.yaml") unwrap   // => _ (depends on file contents)
   /// ```
   class parseFile: path :: String -> Result(YamlValue, Error) => self delegate
+
+  /// `parseFile:` with the limits of this call (see `YamlParseOptions`).
+  ///
+  /// ## Examples
+  /// ```beamtalk
+  /// (Yaml parseFile: "/etc/myapp.yaml" options: #{#timeout => 5000}) unwrap
+  /// // => _ (depends on file contents)
+  /// ```
+  class parseFile: path :: String
+      options: options :: YamlParseOptions -> Result(YamlValue, Error) =>
+    self delegate

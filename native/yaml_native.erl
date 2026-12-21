@@ -37,10 +37,39 @@ see beamtalk_json.erl / JsonRepresentable in the core stdlib).
 | `generate:`     | Beamtalk value → YAML string (flow style)          |
 | `prettyPrint:`  | Beamtalk value → YAML string (block style)         |
 | `parseFile:`    | Read file then parse first YAML document           |
+
+`parse:options:`, `parseAll:options:` and `parseFile:options:` take the time
+and heap limits of one call (see `run_limited/2`).
 """.
 
 -export(['parse:'/1, 'parseAll:'/1, 'generate:'/1, 'prettyPrint:'/1, 'parseFile:'/1]).
 -export([parse/1, parseAll/1, generate/1, prettyPrint/1, parseFile/1]).
+-export(['parse:options:'/2, 'parseAll:options:'/2, 'parseFile:options:'/2]).
+-export([parse/2, parseAll/2, parseFile/2]).
+
+%% Unless the caller's options say otherwise, the limits grow with the text, so
+%% that large valid files are read while a short text (nested aliases) is held
+%% to the floor: 2000 ms plus 1 ms per KB, and 64 words per byte of text from 64
+%% million (about 512 MB) up to 256 million (about 2 GB).
+-define(BASE_TIMEOUT_MS, 2000).
+-define(TIMEOUT_BYTES_PER_MS, 1000).
+-define(HEAP_WORDS_PER_BYTE, 64).
+-define(MIN_DEFAULT_HEAP_WORDS, 64000000).
+-define(MAX_DEFAULT_HEAP_WORDS, 256000000).
+%% The largest values `receive ... after` and `max_heap_size` accept (with room
+%% for the watchdog's margin), and the smallest heap `spawn_opt` accepts.
+-define(MAX_TIMEOUT_MS, 16#FFFFF000).
+-define(MIN_HEAP_WORDS, 1000).
+-define(MAX_HEAP_WORDS, (1 bsl 58)).
+%% The longest text also tried with a final line break (see
+%% `probe_final_newline/2`), which parses it twice. A longer unfinished text
+%% waits for the time limit instead of costing valid ones half of it.
+-define(MAX_PROBE_BYTES, 65536).
+%% The worker's initial heap, in words per byte of text, up to a ceiling (64
+%% MB). Without it, garbage collection copies the growing tree over and over,
+%% and a large document takes two or three times as long.
+-define(INITIAL_WORDS_PER_BYTE, 12).
+-define(MAX_INITIAL_HEAP_WORDS, 8000000).
 
 -include_lib("beamtalk_runtime/include/beamtalk.hrl").
 -include_lib("kernel/include/logger.hrl").
@@ -67,22 +96,7 @@ Type error (non-String argument) still raises.
     %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
     'parse:'(YamlStr);
 'parse:'(YamlStr) when is_binary(YamlStr) ->
-    case parse_yaml_string(YamlStr, 'parse:') of
-        {error, _} = Err ->
-            beamtalk_result:from_tagged_tuple(Err);
-        {ok, Docs} ->
-            try
-                Value =
-                    case Docs of
-                        [] -> nil;
-                        [Doc | _] -> convert_node(Doc, 'parse:')
-                    end,
-                beamtalk_result:from_tagged_tuple({ok, Value})
-            catch
-                error:#{error := #beamtalk_error{}} = E ->
-                    beamtalk_result:from_tagged_tuple({error, maps:get(error, E)})
-            end
-    end;
+    parse_first(YamlStr, 'parse:', #{});
 'parse:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parse:'),
@@ -101,19 +115,7 @@ Type error (non-String argument) still raises.
     %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
     'parseAll:'(YamlStr);
 'parseAll:'(YamlStr) when is_binary(YamlStr) ->
-    case parse_yaml_string(YamlStr, 'parseAll:') of
-        {error, _} = Err ->
-            beamtalk_result:from_tagged_tuple(Err);
-        {ok, Docs} ->
-            try
-                beamtalk_result:from_tagged_tuple(
-                    {ok, [convert_node(Doc, 'parseAll:') || Doc <- Docs]}
-                )
-            catch
-                error:#{error := #beamtalk_error{}} = E ->
-                    beamtalk_result:from_tagged_tuple({error, maps:get(error, E)})
-            end
-    end;
+    parse_all(YamlStr, 'parseAll:', #{});
 'parseAll:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parseAll:'),
@@ -179,23 +181,119 @@ be read or the YAML is invalid. Type error (non-String argument) still raises.
     %% BT-4173: a String path arrives tagged — unwrap for file:read_file.
     'parseFile:'(Path);
 'parseFile:'(Path) when is_binary(Path) ->
-    case file:read_file(Path) of
-        {ok, Content} ->
-            'parse:'(Content);
-        {error, Reason} ->
-            Error0 = beamtalk_error:new(parse_error, 'Yaml'),
-            Error1 = beamtalk_error:with_selector(Error0, 'parseFile:'),
-            Error2 = beamtalk_error:with_details(Error1, #{path => Path, reason => Reason}),
-            Error3 = beamtalk_error:with_hint(
-                Error2, <<"Check that the file exists and is readable">>
-            ),
-            beamtalk_result:from_tagged_tuple({error, Error3})
-    end;
+    parse_file(Path, 'parseFile:', 'parse:', #{});
 'parseFile:'(_) ->
     Error0 = beamtalk_error:new(type_error, 'Yaml'),
     Error1 = beamtalk_error:with_selector(Error0, 'parseFile:'),
     Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
     beamtalk_error:raise(Error2).
+
+-doc """
+`parse:` with the limits of this call. `Options` may hold `#timeout`
+(milliseconds) and `#maxHeapWords`, both positive Integers; any other key
+raises.
+""".
+-spec 'parse:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+'parse:options:'(Yaml, Options) ->
+    Selector = 'parse:options:',
+    parse_first(text(Yaml, Selector), Selector, limits(Options, Selector)).
+
+-doc "`parseAll:` with the limits of this call (see `'parse:options:'/2`).".
+-spec 'parseAll:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+'parseAll:options:'(Yaml, Options) ->
+    Selector = 'parseAll:options:',
+    parse_all(text(Yaml, Selector), Selector, limits(Options, Selector)).
+
+-doc "`parseFile:` with the limits of this call (see `'parse:options:'/2`).".
+-spec 'parseFile:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+'parseFile:options:'(Path, Options) ->
+    Selector = 'parseFile:options:',
+    parse_file(text(Path, Selector), Selector, Selector, limits(Options, Selector)).
+
+parse_first(YamlStr, Selector, Limits) ->
+    Convert = fun
+        ([]) -> nil;
+        ([Doc | _]) -> convert_node(Doc, Selector)
+    end,
+    beamtalk_result:from_tagged_tuple(parse_yaml_string(YamlStr, Selector, Limits, Convert)).
+
+parse_all(YamlStr, Selector, Limits) ->
+    Convert = fun(Docs) -> [convert_node(Doc, Selector) || Doc <- Docs] end,
+    beamtalk_result:from_tagged_tuple(parse_yaml_string(YamlStr, Selector, Limits, Convert)).
+
+%% `ParseSelector` is the one errors in the file's text name.
+parse_file(Path, Selector, ParseSelector, Limits) ->
+    case file:read_file(Path) of
+        {ok, Content} ->
+            parse_first(Content, ParseSelector, Limits);
+        {error, Reason} ->
+            Error0 = beamtalk_error:new(parse_error, 'Yaml'),
+            Error1 = beamtalk_error:with_selector(Error0, Selector),
+            Error2 = beamtalk_error:with_details(Error1, #{path => Path, reason => Reason}),
+            Error3 = beamtalk_error:with_hint(
+                Error2, <<"Check that the file exists and is readable">>
+            ),
+            beamtalk_result:from_tagged_tuple({error, Error3})
+    end.
+
+text({beamtalk_string, Bin}, _Selector) when is_binary(Bin) ->
+    Bin;
+text(Bin, _Selector) when is_binary(Bin) ->
+    Bin;
+text(_, Selector) ->
+    Error0 = beamtalk_error:new(type_error, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
+    beamtalk_error:raise(Error2).
+
+%% The limits `Options` sets; `default_limits/1` supplies the others.
+limits(Options, Selector) when is_map(Options) ->
+    maps:fold(
+        fun
+            ('$beamtalk_class', _, Limits) ->
+                Limits;
+            (Key, Value, Limits) when Key =:= timeout; Key =:= maxHeapWords ->
+                case is_integer(Value) andalso Value > 0 of
+                    true ->
+                        Limits#{Key => clamp(Key, Value)};
+                    false ->
+                        raise_option_error(type_error, Selector, Key, "must be a positive Integer")
+                end;
+            (Key, _, _) ->
+                raise_option_error(
+                    argument_error,
+                    Selector,
+                    Key,
+                    "is not an option: use #timeout or #maxHeapWords"
+                )
+        end,
+        #{},
+        Options
+    );
+limits(_, Selector) ->
+    Error0 = beamtalk_error:new(type_error, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_hint(Error1, <<"Options must be a Dictionary">>),
+    beamtalk_error:raise(Error2).
+
+clamp(timeout, Ms) -> min(Ms, ?MAX_TIMEOUT_MS);
+clamp(maxHeapWords, Words) -> max(?MIN_HEAP_WORDS, min(Words, ?MAX_HEAP_WORDS)).
+
+-spec raise_option_error(atom(), atom(), term(), string()) -> no_return().
+raise_option_error(Kind, Selector, Key, Problem) ->
+    Name =
+        case Key of
+            {beamtalk_string, Bin} -> [$", Bin, $"];
+            _ when is_atom(Key) -> [$#, atom_to_binary(Key)];
+            _ -> io_lib:format("~0tp", [Key])
+        end,
+    Error0 = beamtalk_error:new(Kind, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, #{key => Key}),
+    Error3 = beamtalk_error:with_hint(
+        Error2, unicode:characters_to_binary([Name, " ", Problem])
+    ),
+    beamtalk_error:raise(Error3).
 
 %%% ============================================================================
 %%% FFI aliases — no-colon names for Erlang FFI dispatch
@@ -221,13 +319,26 @@ prettyPrint(X) -> 'prettyPrint:'(X).
 -spec parseFile(binary() | beamtalk_string:t()) -> beamtalk_result:t().
 parseFile(X) -> 'parseFile:'(X).
 
+-doc "FFI alias for parse:options:/2 — `delegate` uses the first keyword.".
+-spec parse(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+parse(X, Options) -> 'parse:options:'(X, Options).
+
+-doc "FFI alias for parseAll:options:/2.".
+-spec parseAll(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+parseAll(X, Options) -> 'parseAll:options:'(X, Options).
+
+-doc "FFI alias for parseFile:options:/2.".
+-spec parseFile(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
+parseFile(X, Options) -> 'parseFile:options:'(X, Options).
+
 %%% ============================================================================
 %%% Internal Functions — Parsing
 %%% ============================================================================
 -doc """
-Parse a YAML binary using yamerl detailed mode.
+Parse a YAML binary using yamerl detailed mode, and convert the documents
+with `Convert`.
 
-Returns `{ok, Docs}` or `{error, #beamtalk_error{}}`.
+Returns `{ok, Value}` or `{error, #beamtalk_error{}}`.
 
 Uses `{detailed_constr, true}` to get typed yamerl node records, which
 allows reliable type-safe conversion without the string/sequence ambiguity
@@ -237,79 +348,146 @@ Ensures yamerl is started before use. The test runner does not start OTP
 applications via application:ensure_all_started, so yamerl must be started
 lazily here.
 """.
--spec parse_yaml_string(binary(), atom()) -> {ok, [term()]} | {error, #beamtalk_error{}}.
-parse_yaml_string(YamlStr, Selector) ->
+-spec parse_yaml_string(binary(), atom(), map(), fun(([term()]) -> term())) ->
+    {ok, term()} | {error, #beamtalk_error{}}.
+parse_yaml_string(YamlStr, Selector, Overrides, Convert) ->
+    Limits = maps:merge(default_limits(byte_size(YamlStr)), Overrides),
     case ensure_yamerl_started(Selector) of
         {error, _} = Err ->
             Err;
         ok ->
             try
-                Docs = construct_with_timeout(YamlStr, Selector),
-                {ok, guard_docs(YamlStr, [unwrap_doc(D) || D <- Docs], Selector)}
+                run_limited(
+                    fun() ->
+                        ok = probe_final_newline(YamlStr, Selector),
+                        Docs = [unwrap_doc(D) || D <- construct(YamlStr, Selector)],
+                        Convert(guard_docs(YamlStr, Docs, Selector))
+                    end,
+                    byte_size(YamlStr),
+                    Limits
+                )
+            of
+                {ok, Value} -> {ok, Value};
+                {limit, Kind} -> {error, limit_error(Kind, Selector, Limits)}
             catch
                 throw:{yaml_unsupported, Unsupported} ->
                     {error, Unsupported};
-                error:#{error := #beamtalk_error{}} = E:_ ->
-                    error(E);
+                error:#{error := #beamtalk_error{} = Error} ->
+                    {error, Error};
                 throw:{yamerl_exception, _} = Ex ->
-                    Error0 = beamtalk_error:new(parse_error, 'Yaml'),
-                    Error1 = beamtalk_error:with_selector(Error0, Selector),
-                    Error2 = beamtalk_error:with_details(Error1, #{reason => Ex}),
-                    Error3 = beamtalk_error:with_hint(
-                        Error2, <<"Check that the string is valid YAML">>
-                    ),
-                    {error, Error3};
+                    {error, invalid_yaml(Selector, Ex)};
                 _:Reason ->
-                    Error0 = beamtalk_error:new(parse_error, 'Yaml'),
-                    Error1 = beamtalk_error:with_selector(Error0, Selector),
-                    Error2 = beamtalk_error:with_details(Error1, #{reason => Reason}),
-                    Error3 = beamtalk_error:with_hint(
-                        Error2, <<"Check that the string is valid YAML">>
-                    ),
-                    {error, Error3}
+                    {error, invalid_yaml(Selector, Reason)}
             end
     end.
 
-%% yamerl never returns on some malformed flow collections (for example `[:`,
-%% `{:` and `- [:`). Run it in a throwaway process and give up after
-%% ?PARSE_TIMEOUT_MS, so `parse:` answers a `Result error:` for any text.
-%% A worker's own exception is re-raised here so callers see it as before.
-%% The cap is a deliberate tradeoff: a valid document that takes longer than
-%% 2 s to parse (huge input, heavily loaded node) answers a `Result error:`.
-%% The worker also kills itself at the deadline, so it cannot outlive a caller
-%% that dies mid-parse.
--define(PARSE_TIMEOUT_MS, 2000).
--spec construct_with_timeout(binary(), atom()) -> list().
-construct_with_timeout(YamlStr, Selector) ->
+invalid_yaml(Selector, Reason) ->
+    Error0 = beamtalk_error:new(parse_error, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, #{reason => Reason}),
+    beamtalk_error:with_hint(Error2, <<"Check that the string is valid YAML">>).
+
+default_limits(TextBytes) ->
+    Words = max(?MIN_DEFAULT_HEAP_WORDS, TextBytes * ?HEAP_WORDS_PER_BYTE),
+    #{
+        timeout => ?BASE_TIMEOUT_MS + TextBytes div ?TIMEOUT_BYTES_PER_MS,
+        maxHeapWords => min(Words, ?MAX_DEFAULT_HEAP_WORDS)
+    }.
+
+%% A `timeout` or `memory_limit` error names the option that raises the limit,
+%% so that a large valid document can still be read.
+limit_error(Kind, Selector, #{timeout := Ms, maxHeapWords := Words}) ->
+    {Option, Limit, Problem} =
+        case Kind of
+            timeout -> {timeout, Ms, "Parsing took longer than the time limit"};
+            memory_limit -> {maxHeapWords, Words, "Parsing needs more memory than the limit"}
+        end,
+    Hint = io_lib:format(
+        "~s (#~s => ~b). For a large valid document, pass a larger #~s "
+        "to parse:options:, parseAll:options: or parseFile:options:",
+        [Problem, Option, Limit, Option]
+    ),
+    Error0 = beamtalk_error:new(Kind, 'Yaml'),
+    Error1 = beamtalk_error:with_selector(Error0, Selector),
+    Error2 = beamtalk_error:with_details(Error1, #{option => Option, limit => Limit}),
+    beamtalk_error:with_hint(Error2, iolist_to_binary(Hint)).
+
+%% yamerl loops on some unfinished input that lacks a final line break (`a: [:`)
+%% but rejects it at once when there is one. So text without one is first tried
+%% with one added, and an error from that is the answer. The value always comes
+%% from the text as given: adding the line break would change a block scalar at
+%% the end of it (`|+`). Only UTF-8 is probed: `parseFile:` also passes on
+%% UTF-16 files, where appending a byte would corrupt the text.
+probe_final_newline(<<>>, _Selector) ->
+    ok;
+probe_final_newline(YamlStr, Selector) ->
+    Last = binary:last(YamlStr),
+    Probe =
+        byte_size(YamlStr) =< ?MAX_PROBE_BYTES andalso
+            Last =/= $\n andalso Last =/= $\r andalso
+            binary:match(YamlStr, <<0>>) =:= nomatch andalso
+            beamtalk_primitive:is_utf8(YamlStr),
+    case Probe of
+        true ->
+            _ = construct(<<YamlStr/binary, $\n>>, Selector),
+            %% Set by the token function; the real parse must not see it.
+            _ = erase(yaml_stream_end),
+            ok;
+        false ->
+            ok
+    end.
+
+%% yamerl never returns on some malformed input, and nested aliases ("billion
+%% laughs") expand to gigabytes. Parsing and building the value run in a
+%% throwaway process with a time and a heap limit, so any text gets an answer.
+%% A worker's own exception is re-raised here. The worker also kills itself
+%% at the deadline, so it cannot outlive a caller that dies mid-parse.
+-spec run_limited(fun(() -> term()), non_neg_integer(), map()) ->
+    {ok, term()} | {limit, timeout | memory_limit}.
+run_limited(Work, TextBytes, #{timeout := TimeoutMs, maxHeapWords := MaxHeapWords}) ->
+    %% A quarter of the limit at most: `spawn_opt` rounds the size up, and
+    %% refuses one above `max_heap_size`.
+    InitialWords = lists:min([
+        TextBytes * ?INITIAL_WORDS_PER_BYTE, ?MAX_INITIAL_HEAP_WORDS, MaxHeapWords div 4
+    ]),
     Parent = self(),
     Ref = make_ref(),
-    {Pid, MRef} = spawn_monitor(fun() ->
-        spawn_watchdog(self(), ?PARSE_TIMEOUT_MS + 500),
-        Result =
-            try
-                {ok, construct(YamlStr, Selector)}
-            catch
-                Class:Reason:Stack -> {raised, Class, Reason, Stack}
-            end,
-        Parent ! {Ref, Result}
-    end),
+    {Pid, MRef} = spawn_opt(
+        fun() ->
+            spawn_watchdog(self(), TimeoutMs + 500),
+            Result =
+                try
+                    {ok, Work()}
+                catch
+                    Class:Reason:Stack -> {raised, Class, Reason, Stack}
+                end,
+            Parent ! {Ref, Result}
+        end,
+        [
+            monitor,
+            {min_heap_size, InitialWords},
+            {max_heap_size, #{size => MaxHeapWords, kill => true, error_logger => false}}
+        ]
+    ),
     receive
-        {Ref, {ok, Docs}} ->
+        {Ref, {ok, Value}} ->
             erlang:demonitor(MRef, [flush]),
-            Docs;
+            {ok, Value};
         {Ref, {raised, Class, Reason, Stack}} ->
             erlang:demonitor(MRef, [flush]),
             erlang:raise(Class, Reason, Stack);
+        {'DOWN', MRef, process, Pid, killed} ->
+            {limit, memory_limit};
         {'DOWN', MRef, process, Pid, Reason} ->
             erlang:error({yamerl_crashed, Reason})
-    after ?PARSE_TIMEOUT_MS ->
+    after TimeoutMs ->
         exit(Pid, kill),
         erlang:demonitor(MRef, [flush]),
         receive
             {Ref, _} -> ok
         after 0 -> ok
         end,
-        erlang:error(yamerl_timeout)
+        {limit, timeout}
     end.
 
 %% Kills `Pid` after `Ms` unless it ends first. A process per parse, not
