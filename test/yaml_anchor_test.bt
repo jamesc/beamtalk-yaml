@@ -1,0 +1,131 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// yamerl attaches the anchor of a same-line flow collection (`&x [1, 2]`) to the
+// next scalar instead of to the collection. `Yaml` puts it back.
+
+TestCase subclass: YamlAnchorTest
+
+  testAliasToFlowSequence =>
+    self
+      assert: (Yaml parse: "a: &x [1, 2]\nb: *x\n") unwrap
+      equals: #{"a" => #(1, 2), "b" => #(1, 2)}
+
+  testAliasToFlowMapping =>
+    self
+      assert: (Yaml parse: "a: &x \{k: 1}\nb: *x\n") unwrap
+      equals: #{"a" => #{"k" => 1}, "b" => #{"k" => 1}}
+
+  testAliasToEmptyFlowCollections =>
+    self
+      assert: (Yaml parse: "a: &x []\nb: *x\n") unwrap
+      equals: #{"a" => #(), "b" => #()}
+    self
+      assert: (Yaml parse: "a: &x \{}\nb: *x\n") unwrap
+      equals: #{"a" => #{}, "b" => #{}}
+    // The stray anchor must not land on a later key or value.
+    self
+      assert: (Yaml parse: "a: &x []\nc: 5\nb: *x\n") unwrap
+      equals: #{"a" => #(), "b" => #(), "c" => 5}
+
+  testAliasToNestedFlowCollections =>
+    self
+      assert: (Yaml parse: "a: &x [[1, 2], \{k: [3]}]\nb: *x\n") unwrap
+      equals: #{"a" => #(#(1, 2), #{"k" => #(3)}), "b" => #(#(1, 2), #{"k" => #(3)})}
+    self
+      assert: (Yaml parse: "a: &x [p, &y [q]]\nb: *x\nc: *y\n") unwrap
+      equals: #{"a" => #("p", #("q")), "b" => #("p", #("q")), "c" => #("q")}
+    self
+      assert: (Yaml parse: "a: &x [&y 1, *y]\nb: *x\n") unwrap
+      equals: #{"a" => #(1, 1), "b" => #(1, 1)}
+
+  // yamerl reports "multiple anchor properties" for these while it holds the
+  // first anchor back; they are valid YAML.
+  testSecondAnchorBeforeAnyScalar =>
+    self
+      assert: (Yaml parse: "a: &x [&y 1]\nb: [*x, *y]\n") unwrap
+      equals: #{"a" => #(1), "b" => #(#(1), 1)}
+    self
+      assert: (Yaml parse: "&x [&y [&z []], *y, *z]") unwrap
+      equals: #(#(#()), #(#()), #())
+    self
+      assert: (Yaml parse: "- &x []\n- &y 2\n- [*x, *y]\n") unwrap
+      equals: #(#(), 2, #(#(), 2))
+
+  // Two anchors on one node stay invalid, after a flow collection too.
+  testTwoAnchorsOnOneNodeAreRejected =>
+    self assert: (Yaml parse: "&a &b c") isError
+    self assert: (Yaml parse: "a: &x []\nb: &p &q c\n") isError
+    self assert: (Yaml parse: "a: &x [1]\nb: &p &q c\n") isError
+    self assert: (Yaml parse: "&x [&p &q 1]") isError
+
+  testAnchorOnFlowCollectionInASequence =>
+    self assert: (Yaml parse: "- &x [1, 2]\n- *x\n") unwrap equals: #(#(1, 2), #(1, 2))
+    self assert: (Yaml parse: "[&x \{k: 1}, *x]") unwrap equals: #(#{"k" => 1}, #{"k" => 1})
+
+  testAnchorRedefinedLater =>
+    self
+      assert: (Yaml parse: "a: &x [1]\nb: *x\nc: &x [2]\nd: *x\n") unwrap
+      equals: #{"a" => #(1), "b" => #(1), "c" => #(2), "d" => #(2)}
+    self
+      assert: (Yaml parse: "a: &x 5\nb: &x []\nc: *x\n") unwrap
+      equals: #{"a" => 5, "b" => #(), "c" => #()}
+    self
+      assert: (Yaml parse: "a: &x [1]\nb: &x 5\nc: *x\n") unwrap
+      equals: #{"a" => #(1), "b" => 5, "c" => 5}
+
+  testAnchorWithATag =>
+    self
+      assert: (Yaml parse: "a: &x !!seq [1]\nb: !!seq &y [2]\nc: [*x, *y]\n") unwrap
+      equals: #{"a" => #(1), "b" => #(2), "c" => #(#(1), #(2))}
+
+  testAnchorOnAFlowCollectionKeyAndRoot =>
+    self
+      assert: (Yaml parse: "? &x [1]\n: *x\n") unwrap
+      equals: #{#(1) => #(1)}
+    self
+      assert: (Yaml parse: "&x [1, 2]") unwrap
+      equals: #(1, 2)
+    self
+      assert: (Yaml parse: "[\{a: 1}, &x \{b: 2}, *x]") unwrap
+      equals: #(#{"a" => 1}, #{"b" => 2}, #{"b" => 2})
+
+  testAnchorsAreScopedToTheirDocument =>
+    self
+      assert: (Yaml parseAll: "- &x [1]\n- *x\n---\n- &x [2]\n- *x\n") unwrap
+      equals: #(#(#(1), #(1)), #(#(2), #(2)))
+
+  testByteOrderMark =>
+    text := (Character value: 65279) asString ++ "a: &x [1]\nb: *x\n"
+    self assert: (Yaml parse: text) unwrap equals: #{"a" => #(1), "b" => #(1)}
+
+  testBlockCollectionAndScalarAnchorsStillWork =>
+    self
+      assert: (Yaml parse: "a: &x\n  [1]\nb: &y\n- 2\nc: &z 3\nd: [*x, *y, *z]\n") unwrap
+      equals: #{"a" => #(1), "b" => #(2), "c" => 3, "d" => #(#(1), #(2), 3)}
+    // An ampersand that is not an anchor is just text.
+    self
+      assert: (Yaml parse: "a: ""&x [1]""\nb: c &d [e]\n# &f [g]\n") unwrap
+      equals: #{"a" => "&x [1]", "b" => "c &d [e]"}
+
+  testCarriageReturnLineBreaks =>
+    self
+      assert: (Yaml parse: "a: 1\r\nb: &x [2]\r\nc: *x\r\n") unwrap
+      equals: #{"a" => 1, "b" => #(2), "c" => #(2)}
+    self
+      assert: (Yaml parse: "a: 1\rb: &x [2]\rc: *x\r") unwrap
+      equals: #{"a" => 1, "b" => #(2), "c" => #(2)}
+
+  // %YAML 1.1 also breaks lines at U+0085, which the source scan does not: the
+  // late anchor is detected, never answered with a wrong value.
+  testUnplaceableAnchorRaises =>
+    nel := (Character value: 133) asString
+    text := "%YAML 1.1\n---\na: 1" ++ nel ++ "b: &x [2]\nc: *x\n"
+    (Yaml parse: text) match: [
+      Result error: e -> [
+        self assert: e kind equals: #unsupported_construct
+        self assert: (e details at: #feature) equals: "anchor on a flow collection"
+        self assert: (e details at: #line) equals: 4
+      ] value;
+      Result ok: v -> self fail: "answered {v printString}"
+    ]

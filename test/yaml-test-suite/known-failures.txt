@@ -10,8 +10,7 @@
 # a case fails with an outcome not listed here (a regression, or a new silent wrong value),
 # and if a listed case now passes or changes outcome, so edit a line when you fix its case.
 
-# anchors and aliases (10)
-6BFJ rejected valid input  # Mapping, key and flow sequence item anchors
+# anchors and aliases (9)
 9KAX rejected valid input  # Various combinations of tags and anchors
 C4HZ rejected valid input  # Spec Example 2.24. Global Tags
 CUP7 rejected valid input  # Spec Example 5.6. Node Property Indicators
