@@ -456,7 +456,7 @@ shorten_quoted(Message) ->
                 lists:join($", [
                     case {N rem 2, Part} of
                         %% A standard tag's URI holds colons and no value.
-                        {0, <<"tag:", _/binary>>} -> Part;
+                        {0, <<"tag:yaml.org,2002:", _/binary>>} -> Part;
                         {0, _} -> key_name(Part);
                         {1, _} -> Part
                     end
