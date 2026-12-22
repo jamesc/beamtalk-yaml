@@ -1,0 +1,116 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Long lines and large flow collections (BT-6732). yamerl goes through a whole
+// collection again for each of its tokens unless told it cannot be a key.
+
+TestCase subclass: YamlLongFlowTest
+
+  // The sizes are far from the limit on both sides: about 0.2 s to parse, and
+  // more than 30 s when the time grows with the square of the size.
+  limit => #{#timeout => 10000}
+
+  // The parameters without a type are Dynamic, so that the checker lets a parsed
+  // value answer what its text says it is.
+  at: key in: value => value at: key
+
+  first: value => value first
+
+  last: value => value last
+
+  nl -> String => $\n asString
+
+  records: count :: Integer separator: separator :: String -> String =>
+    ((1 to: count) collect: [:i | "\{""id"":{i},""name"":""n{i}"",""on"":true}"]) join: separator
+
+  assertRecords: value count: count =>
+    self assert: value size equals: count
+    self assert: value first equals: #{"id" => 1, "name" => "n1", "on" => true}
+    self assert: value last equals: #{"id" => count, "name" => "n{count}", "on" => true}
+
+  testMinifiedJsonOnOneLine =>
+    text := "\{""items"":[" ++ (self records: 8000 separator: ",") ++ "]}"
+    self assert: text size > 250000
+    value := (Yaml parse: text options: self limit) unwrap
+    self assertRecords: (self at: "items" in: value) count: 8000
+
+  testALongFlowSequenceOnOneLine =>
+    items := (1 to: 30000) collect: [:i | "item{i}"]
+    text := "[" ++ (items join: ", ") ++ "]"
+    self assert: text size > 300000
+    self assert: (Yaml parse: text options: self limit) unwrap equals: items asList
+
+  // Not a key candidate for yamerl: this line was slow in the check of its result.
+  testALongLineUnderAKey =>
+    text := "doc: [" ++ (self records: 8000 separator: ",") ++ "]"
+    value := (Yaml parse: text options: self limit) unwrap
+    self assertRecords: (self at: "doc" in: value) count: 8000
+
+  testALargeFlowCollectionOverManyLines =>
+    text := "- [" ++ (self records: 8000 separator: "," ++ self nl ++ "    ") ++ "]" ++ self nl
+    value := (Yaml parse: text options: self limit) unwrap
+    self assertRecords: (self first: value) count: 8000
+
+  testFlowAndBlockStyleGiveTheSameValue =>
+    ids := 1 to: 400
+    flow := "\{stages: [" ++ ((ids collect: [:i | "\{name: s{i}, next: [s{i}, ~]}"]) join: ", ")
+      ++ "]}"
+    block := "stages:" ++ self nl
+      ++ ((ids collect: [:i |
+        "  - name: s{i}" ++ self nl ++ "    next:" ++ self nl ++ "      - s{i}" ++ self nl
+          ++ "      - ~"
+      ]
+      ) join: self nl
+      )
+    self assert: (Yaml parse: flow) unwrap equals: (Yaml parse: block) unwrap
+
+  // YAML limits a key without `?` to 1024 characters, but yamerl reads longer ones.
+  testACollectionLongerThanAKeyMayBeIsStillReadAsOne =>
+    items := (1 to: 600) collect: [:i | "item{i}"]
+    long := "[" ++ (items join: ", ") ++ "]"
+    self assert: long size > 4000
+    self
+      assert: (Yaml parse: long ++ ": 1") unwrap
+      equals: #{items asList => 1}
+    self
+      assert: (Yaml parse: "[a, " ++ long ++ ": 1, b]") unwrap
+      equals: #("a", #{items asList => 1}, "b")
+    self
+      assert: (Yaml parse: "\{" ++ long ++ ": 1, b: 2}") unwrap
+      equals: #{items asList => 1, "b" => 2}
+
+  // The text is fed to yamerl in pieces of bytes, which split characters.
+  testCharactersOfSeveralBytes =>
+    items := (1 to: 500) collect: [:i | "é日本{i}"]
+    text := "[" ++ (items join: ",") ++ "]"
+    self assert: (Yaml parse: text) unwrap equals: items asList
+
+  testAnErrorInALongFlowCollectionNamesItsPlace =>
+    text := "[" ++ (self records: 100 separator: "," ++ self nl) ++ "," ++ self nl ++ "*missing]"
+    error := (Yaml parse: text) error
+    self assert: error kind equals: #parse_error
+    self assert: (error details at: #line) equals: 101
+
+  testDuplicateKeysAreReportedOnce =>
+    text := "[" ++ (self records: 100 separator: "," ++ self nl) ++ "," ++ self nl
+      ++ "\{a: 1, a: 2}]"
+    error := (Yaml parse: text options: #{#uniqueKeys => true}) error
+    self
+      assert: error kind
+      equals: #duplicate_key
+    self
+      assert: (error details at: #duplicates)
+      equals: #(#{#key => "a", #line => 101, #column => 8})
+
+  // This one is read twice, as it holds a key that is too long.
+  testDuplicateKeysAreReportedOnceWhenALongKeyIsRead =>
+    items := (1 to: 600) collect: [:i | "item{i}"]
+    text := "a: 1" ++ self nl ++ "a: 2" ++ self nl ++ "b: [[" ++ (items join: ", ") ++ "]: 1]"
+    error := (Yaml parse: text options: #{#uniqueKeys => true}) error
+    self assert: (error details at: #duplicates) equals: #(#{#key => "a", #line => 2, #column => 1})
+
+  testAnchorsInALongFlowCollection =>
+    text := "[&r [1, 2], " ++ (self records: 100 separator: ", ") ++ ", *r]"
+    value := (Yaml parse: text) unwrap
+    self assert: (self first: value) equals: #(1, 2)
+    self assert: (self last: value) equals: #(1, 2)
