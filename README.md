@@ -69,18 +69,57 @@ of its own with a time limit and a heap limit. `parse:options:`,
 | `#timeout`      | Time limit in milliseconds               |
 | `#maxHeapWords` | Heap the parse may hold, in 8-byte words |
 
+The other option, `#uniqueKeys`, is described under [Duplicate keys](#duplicate-keys).
+
 By default the time limit is 2000 ms plus 1 ms per KB of text, and the heap limit is 64 words per byte of text, but at least 64 million words (about 512 MB) and at most 256 million (about 2 GB).
 Pass the options to hold untrusted text to tighter limits, or when a valid document answers `timeout` or `memory_limit` (a slow or busy machine, or a file of many megabytes).
 
 A parse that passes a limit answers a `Result error:` whose `kind` is `timeout`
 or `memory_limit`, unlike invalid YAML (`parse_error`). Raise the limit named in
-the error to read such a document. An unknown option, or a value that is not a positive Integer, raises. A
+the error to read such a document. An unknown option, or a value of the wrong type, raises. A
 value beyond what the runtime accepts (a timeout of more than about 49 days, or
 a heap of fewer than 1000 words) is moved to the nearest one it does.
 
 Text of up to 64 KiB with no final line break is parsed twice (once with a line
 break added, to reject unfinished input at once), and both count towards
 `#timeout`.
+
+### Duplicate keys
+
+YAML requires the keys of a mapping to be unique. For compatibility, parsing
+accepts a repeated key and keeps its last value. Ask for the check with
+`#uniqueKeys => true`, in the same options:
+
+```beamtalk
+(Yaml parse: "a: 1\na: 2\n" options: #{#uniqueKeys => true}) match: [
+  Result ok: value -> value;
+  Result error: e -> e details at: #duplicates
+]
+// => #(#{#key => "a", #line => 2, #column => 1})
+```
+
+The error's `kind` is `duplicate_key`. Its details hold every repeat in the text,
+in order, under `#duplicates`, and the first one's `#key`, `#line` and `#column`.
+When the text also fails to parse, that error carries the `#duplicates` found
+before the failure. `#key` stops at the first `=` or `:`, so that a value written
+into a key by mistake (`TOKEN=abc`) is not printed. Keys are the same when they
+read as the same value (`a` and `"a"`, `1` and `0x1`, but not `1` and `"1"`).
+Keys that are lists or mappings are not compared.
+
+### Errors
+
+Text that does not parse answers an error of `kind` `parse_error` whose details
+hold `#line` (the first line is 1), `#message` (a String) and, when known,
+`#column`. This includes unknown aliases and tags. For some malformed input
+(a tab before the first key, a control character) the parser itself crashes;
+the line is then the one it had reached. Details also hold yamerl's own
+`#reason`, which may quote the text.
+
+### Empty documents
+
+`parse:` answers nil both for text with no document and for a null one.
+`parseAll:` tells them apart: `#()` for empty or comment-only text, `#(nil)` for
+`~` or a bare `---`.
 
 ## Type Mapping
 

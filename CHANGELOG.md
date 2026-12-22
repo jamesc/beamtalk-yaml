@@ -8,6 +8,12 @@
   options `#timeout` (milliseconds) and `#maxHeapWords`. By default the time
   limit is 2000 ms plus 1 ms per KB of text, and the heap limit 64 words per
   byte, from 64000000 to 256000000.
+- The option `#uniqueKeys => true` makes a repeated mapping key an error of kind
+  `duplicate_key`, listing each repeat with its line and column. By default the
+  last value still wins.
+- A `parse_error` for YAML text has `line` and `message` details (and `column`
+  when known), and its hint starts with the line and message. This includes text
+  the parser crashes on.
 
 ### Fixed
 

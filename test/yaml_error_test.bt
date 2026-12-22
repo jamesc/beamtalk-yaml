@@ -1,0 +1,155 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// Error positions and messages, duplicate keys, and empty documents.
+TestCase subclass: YamlErrorTest
+
+  failure: text :: String => self errorOf: (Yaml parse: text)
+
+  unique: text :: String =>
+    self errorOf: (Yaml parse: text options: #{#uniqueKeys => true})
+
+  errorOf: result =>
+    result match: [
+      Result ok: v -> self fail: "parsed to {v}";
+      Result error: e -> e
+    ]
+
+  duplicates: error =>
+    (error details at: #duplicates) collect: [:d | #((d at: #key), (d at: #line))]
+
+  assertError: text :: String line: line :: Integer message: message :: String =>
+    e := self failure: text
+    self assert: e kind equals: #parse_error
+    self assert: (e details at: #line) equals: line
+    self assert: (e details at: #message) equals: message
+    self assert: (e hint startsWith: "Line {line}: {message}")
+
+  testSyntaxErrorOnLineOne =>
+    self assertError: "a: [x\n" line: 1 message: "Unfinished flow collection"
+    self assert: ((self failure: "a: [x\n") details at: #column) equals: 6
+
+  testSyntaxErrorOnALaterLine =>
+    self assertError: "a: 1\nb: [x\n" line: 2 message: "Unfinished flow collection"
+
+  testUnknownAliasAndTag =>
+    self assertError: "a: 1\nb: *nope\n" line: 2 message: "No anchor corresponds to alias ""nope"""
+    self assertError: "a: !foo 1\n" line: 1 message: "Tag ""!foo"" unrecognized by any module"
+
+  testMessageDoesNotPrintAValueInAName =>
+    self assertError: "a: *TOKEN=abc\n" line: 1 message: "No anchor corresponds to alias ""TOKEN"""
+
+  testParseAllAndParseFileCarryTheLine =>
+    e := self errorOf: (Yaml parseAll: "a: 1\n---\nb: [x\n")
+    self assert: (e details at: #line) equals: 3
+    path := "{System getEnv: "TMPDIR" default: "/tmp"}/yaml_error_test_{System uniqueId}.yaml"
+    (File writeAll: path contents: "a: 1\nb: [x\n") unwrap
+    fromFile := self errorOf: (Yaml parseFile: path)
+    (File delete: path) unwrap
+    self assert: (fromFile details at: #line) equals: 2
+
+  testACrashInTheParserHasALineAndAMessage =>
+    #(#("\ta: 1\nb: 2\n", 1), #("a: 1\nb: {String fromCodePoint: 1}\n", 2)) do: [:each |
+      #[text, line] := each asArray
+      e := self failure: text
+      self assert: e kind equals: #parse_error
+      self assert: (e details at: #line) equals: line
+      self assert: ((e details at: #message) startsWith: "the YAML parser could not read")
+    ]
+
+  testLastValueWinsByDefault =>
+    self
+      assert: (Yaml parse: "a: 1\na: 2\n") unwrap
+      equals: #{"a" => 2}
+    self
+      assert: (Yaml parse: "a: 1\na: 2\n" options: #{#uniqueKeys => false}) unwrap
+      equals: #{"a" => 2}
+
+  testDuplicateAtTheTopLevel =>
+    e := self unique: "a: 1\nb: 2\na: 3\n"
+    self assert: e kind equals: #duplicate_key
+    self assert: (e details at: #key) equals: "a"
+    self assert: (e details at: #line) equals: 3
+    self assert: (e details at: #column) equals: 1
+    self assert: (e hint) equals: "Line 3: duplicate mapping key ""a"""
+    self assert: (self duplicates: e) equals: #(#("a", 3))
+
+  testDuplicateNestedFlowAndSecondDocument =>
+    self
+      assert: (self duplicates: (self unique: "a:\n  b: 1\n  b: 2\n"))
+      equals: #(#("b", 3))
+    self
+      assert: (self duplicates: (self unique: "- \{x: 1, x: 2}\n"))
+      equals: #(#("x", 1))
+    self
+      assert: (self duplicates: (self unique: "[k: 1, j: \{y: 1,\n y: 2}]\n"))
+      equals: #(#("y", 2))
+    second := self
+      errorOf: (Yaml parseAll: "a: 1\n---\nb: 1\nb: 2\n" options: #{#uniqueKeys => true})
+    self assert: (self duplicates: second) equals: #(#("b", 4))
+    self assert: (self duplicates: (self unique: "a: 1\n---\nb: 1\nb: 2\n")) equals: #(#("b", 4))
+
+  testEveryDuplicateIsListed =>
+    self
+      assert: (self duplicates: (self unique: "a: 1\na: 2\nb: \{c: 1}\nb: 3\na: 4\n"))
+      equals: #(#("a", 2), #("b", 4), #("a", 5))
+
+  testKeysCompareByValue =>
+    #(
+      "a: 1\n""a"": 2\n", "1: x\n0x1: y\n", "~: x\nnull: y\n", "&k a: 1\n*k : 2\n",
+      "true: 1\nTrue: 2\n", "!!str 1: a\n""1"": b\n"
+    )
+      do: [:text | self assert: (self unique: text) kind equals: #duplicate_key]
+
+  testNoDuplicates =>
+    #(
+      "a: 1\nb: 1\n", "a:\n  x: 1\nb:\n  x: 2\n", "- x: 1\n- x: 2\n", "1: x\n""1"": y\n",
+      "a: a\nb: a\n", "a: 1\n---\na: 2\n", "? [k]\n: 1\nk: 2\n", "x: &k a\ny: *k\na: 3\n",
+      "\{a: b, b: a}\n", "a: 1\n1.0: x\n1: y\n"
+    )
+      do: [:text |
+        result := Yaml parse: text options: #{#uniqueKeys => true}
+        self assert: #(text, result isOk) equals: #(text, true)
+      ]
+
+  testDuplicatesBeforeASyntaxError =>
+    e := self unique: "a: 1\na: 2\nb: [x\n"
+    self assert: e kind equals: #parse_error
+    self assert: (e details at: #line) equals: 3
+    self assert: (self duplicates: e) equals: #(#("a", 2))
+    alias := self unique: "a: 1\na: 2\nb: *nope\n"
+    self assert: (self duplicates: alias) equals: #(#("a", 2))
+
+  testAKeyHoldingAValueIsCut =>
+    e := self unique: "TOKEN=abc: 1\nTOKEN=abc: 2\n"
+    self assert: (e details at: #key) equals: "TOKEN"
+    self assert: (e hint) equals: "Line 2: duplicate mapping key ""TOKEN"""
+    self assert: ((self unique: """T:abc"": 1\n""T:abc"": 2\n") details at: #key) equals: "T"
+
+  testUniqueKeysMustBeABoolean => self assertNotABoolean: #{#uniqueKeys => 1}
+
+  assertNotABoolean: options :: Dictionary =>
+    self should: [Yaml parse: "a: 1" options: options] raise: #type_error
+
+  testEmptyAndNullDocuments =>
+    self assert: (Yaml parseAll: "") unwrap equals: #()
+    self assert: (Yaml parseAll: "# note\n\n") unwrap equals: #()
+    self assert: (Yaml parseAll: "%YAML 1.2\n") unwrap equals: #()
+    self assert: (Yaml parseAll: "~\n") unwrap equals: #(nil)
+    self assert: (Yaml parseAll: "---\n") unwrap equals: #(nil)
+
+  testKeysOfAYaml11Document =>
+    #("yes: 1\ntrue: 2\n", "Off: 1\nfalse: 2\n", "012: 1\n10: 2\n", "1_0: 1\n10: 2\n") do: [:keys |
+      self assert: (self unique: "%YAML 1.1\n---\n{keys}") kind equals: #duplicate_key
+      self assert: (Yaml parse: keys options: #{#uniqueKeys => true}) isOk
+    ]
+
+  testMessageKeepsAStandardTag =>
+    self
+      assertError: "a: !!foo 1\n"
+      line: 1
+      message: "Tag ""tag:yaml.org,2002:foo"" unrecognized by any module"
+
+  testDuplicateDetailsShape =>
+    e := self unique: "a: 1\na: 2\n"
+    self assert: (e details at: #duplicates) equals: #(#{#key => "a", #line => 2, #column => 1})
