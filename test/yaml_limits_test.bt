@@ -37,9 +37,12 @@ TestCase subclass: YamlLimitsTest
       assert: (Yaml parse: "a: |+" ++ newline ++ "  x" ++ newline) unwrap
       equals: #{"a" => "x" ++ newline}
 
+  // A small heap and an ample time limit, so that the memory limit is the one
+  // reached on a machine of any speed.
   testNestedAliasesStopAtTheMemoryLimit =>
+    options := #{#timeout => 60000, #maxHeapWords => 4000000}
     self
-      assertLimit: (Yaml parse: (self nestedAliases: 7))
+      assertLimit: (Yaml parse: (self nestedAliases: 7) options: options)
       kind: #memory_limit
       option: "#maxHeapWords"
 

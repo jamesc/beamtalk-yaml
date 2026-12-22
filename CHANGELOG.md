@@ -19,6 +19,8 @@
 
 ### Fixed
 
+- The `type_error` that `generate:` or `prettyPrint:` raises for a value with no
+  YAML form, or an `asYaml` cycle, names that selector.
 - An empty value before a less indented key no longer fails to parse, as in
   `a:`, `  - &x`, `b: 1` or `a:`, `  - {x: }`, `b: 1`. The shapes that still
   fail there (`{x}`, `- !!str`) say to write the value out.
