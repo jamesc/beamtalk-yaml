@@ -10,7 +10,7 @@ Add the dependency to your `beamtalk.toml`:
 
 ```toml
 [dependencies]
-yaml = "0.1.0"
+yaml = "0.2.1"
 ```
 
 Then run:
@@ -18,6 +18,11 @@ Then run:
 ```bash
 beamtalk build
 ```
+
+The parse methods (`parse:`, `parseAll:`, `parseFile:` and their `options:` forms) return a
+`Result`: `(Yaml parse: text) unwrap` as used below raises if the text is invalid, so use
+`match:` with `Result ok:` / `Result error:` arms (as in [Duplicate keys](#duplicate-keys))
+where the input is not known to be good. `generate:` and `prettyPrint:` return a String.
 
 ## Usage
 
@@ -31,20 +36,34 @@ beamtalk build
 
 ### Multi-document parsing
 
-`\n` inside a `"..."` literal is not a newline escape in Beamtalk — build a
-real newline with `$\n asString` (see below) to separate documents with `---`.
-
 ```beamtalk
-nl := $\n asString
-(Yaml parseAll: "42" ++ nl ++ "---" ++ nl ++ "43") unwrap   // => #(42, 43)
+(Yaml parseAll: "42\n---\n43") unwrap   // => #(42, 43)
 ```
 
+`parse:` and `parseFile:` read only the first document of a multi-document text; `parseAll:` reads all of them.
+
 ### Generation
+
+`generate:` writes flow style and `prettyPrint:` writes block style. Both answer a String
+(not a `Result`).
 
 ```beamtalk
 Yaml generate: #{"name" => "Ada"}           // => {"name": "Ada"}
 Yaml generate: #(1, 2, 3)                   // => [1, 2, 3]
 Yaml generate: nil                          // => null
+Yaml prettyPrint: #{"name" => "Ada"}        // => "name": "Ada"
+```
+
+A class of your own controls its YAML form by implementing `asYaml`, which answers a
+Dictionary, List or other YAML-representable value. Such a class conforms to the
+`YamlRepresentable` protocol, and `generate:` and `prettyPrint:` call `asYaml` on it, also
+when it is nested in another value:
+
+```beamtalk
+Value subclass: User
+  field: fullName = ""
+
+  asYaml => #{"full_name" => self.fullName}
 ```
 
 ### File parsing
@@ -53,7 +72,12 @@ Yaml generate: nil                          // => null
 (Yaml parseFile: "config.yaml") unwrap
 ```
 
+A file that cannot be read answers a `Result error:` of `kind` `parse_error`, whose details hold the `#path` and the file system `#reason`.
+
 ### Limits
+
+> Not in release 0.2.1 yet: the `options:` methods and the limits below are only in the
+> development version.
 
 yamerl loops forever on some malformed text (`a: [:`), and nested aliases can
 expand a few hundred bytes to gigabytes. Each parse therefore runs in a process
@@ -90,6 +114,8 @@ text using a flow collection of more than 1024 characters as a mapping key, whic
 
 ### Duplicate keys
 
+> Not in release 0.2.1 yet: `#uniqueKeys` is only in the development version.
+
 YAML requires the keys of a mapping to be unique. For compatibility, parsing
 accepts a repeated key and keeps its last value. Ask for the check with
 `#uniqueKeys => true`, in the same options:
@@ -111,6 +137,8 @@ read as the same value (`a` and `"a"`, `1` and `0x1`, but not `1` and `"1"`).
 Keys that are lists or mappings are not compared.
 
 ### Key order
+
+> Not in release 0.2.1 yet: `#orderedMappings` and `YamlMapping` are only in the development version.
 
 A Dictionary has no order. With `#orderedMappings => true`, every mapping at
 every depth is a `YamlMapping`, which keeps its keys in file order:
@@ -153,7 +181,7 @@ the line is then the one it had reached. Details also hold yamerl's own
 
 | YAML          | Beamtalk     |
 |---------------|--------------|
-| mapping       | Dictionary   |
+| mapping       | Dictionary (`YamlMapping` with `#orderedMappings`); keys take the type of their scalar, so `1:` is an Integer key |
 | sequence      | List         |
 | string        | String       |
 | integer       | Integer      |
@@ -167,6 +195,7 @@ the line is then the one it had reached. Details also hold yamerl's own
 |-------|-------------|
 | `Yaml` | Class methods for parsing and generating YAML strings |
 | `YamlMapping` | A mapping that keeps the order of its keys |
+| `YamlRepresentable` | Protocol for classes with an `asYaml` method, which `generate:` and `prettyPrint:` call |
 
 ## Conformance
 
@@ -212,6 +241,8 @@ flow collection or of an empty node to a later node (`a: &x [1, 2]` then `b: *x`
 just build    # Build the package
 just test     # Run tests
 just fmt      # Check formatting
+just fmt-fix  # Format sources in place
+just lint     # Style and redundancy checks
 just ci       # Full CI check (fmt + lint + build + test)
 ```
 

@@ -136,14 +136,9 @@ sealed typed Object subclass: Yaml native: yaml_native
   /// Returns a List containing one Beamtalk value per YAML document
   /// (documents are separated by ---).
   ///
-  /// Note: `\n` inside a `"..."` literal is NOT a newline escape in Beamtalk
-  /// (backslash is only special before `{`/`}`) — build a real newline with
-  /// `$\n asString` as shown below.
-  ///
   /// ## Examples
   /// ```beamtalk
-  /// nl := $\n asString
-  /// (Yaml parseAll: "42" ++ nl ++ "---" ++ nl ++ "43") unwrap   // => #(42, 43)
+  /// (Yaml parseAll: "42\n---\n43") unwrap   // => #(42, 43)
   /// ```
   class parseAll: yamlString :: String -> Result(List(YamlValue), Error) => self delegate
 
