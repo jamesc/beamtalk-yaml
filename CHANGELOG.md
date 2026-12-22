@@ -22,6 +22,8 @@
 - An empty value before a less indented key no longer fails to parse, as in
   `a:`, `  - &x`, `b: 1` or `a:`, `  - {x: }`, `b: 1`. The shapes that still
   fail there (`{x}`, `- !!str`) say to write the value out.
+- The `#path` in the details of a `parseFile:` error for an unreadable file is a
+  String, so it compares equal to the path you gave. It was a Binary.
 - Parsing is bounded in memory as well as time, including building the value, so
   nested aliases can no longer exhaust the node's memory. Passing a limit answers
   an error of kind `timeout` or `memory_limit` instead of `parse_error`.

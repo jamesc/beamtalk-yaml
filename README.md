@@ -72,7 +72,7 @@ Value subclass: User
 (Yaml parseFile: "config.yaml") unwrap
 ```
 
-A file that cannot be read answers a `Result error:` of `kind` `parse_error`, whose details hold the `#path` and the file system `#reason`.
+A file that cannot be read answers a `Result error:` of `kind` `parse_error`, whose details hold the `#path` (a String) and the file system `#reason`.
 
 ### Limits
 

@@ -185,16 +185,8 @@ Returns `Result ok: value` on success, `Result error:` if the file cannot
 be read or the YAML is invalid. Type error (non-String argument) still raises.
 """.
 -spec 'parseFile:'(binary() | beamtalk_string:t()) -> beamtalk_result:t().
-'parseFile:'({beamtalk_string, Path}) when is_binary(Path) ->
-    %% BT-4173: a String path arrives tagged — unwrap for file:read_file.
-    'parseFile:'(Path);
-'parseFile:'(Path) when is_binary(Path) ->
-    parse_file(Path, 'parseFile:', 'parse:', #{});
-'parseFile:'(_) ->
-    Error0 = beamtalk_error:new(type_error, 'Yaml'),
-    Error1 = beamtalk_error:with_selector(Error0, 'parseFile:'),
-    Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
-    beamtalk_error:raise(Error2).
+'parseFile:'(Path) ->
+    parse_file(Path, 'parseFile:', 'parse:', #{}).
 
 -doc """
 `parse:` with the limits of this call. `Options` may hold `#timeout`
@@ -216,7 +208,7 @@ raises.
 -spec 'parseFile:options:'(binary() | beamtalk_string:t(), map()) -> beamtalk_result:t().
 'parseFile:options:'(Path, Options) ->
     Selector = 'parseFile:options:',
-    parse_file(text(Path, Selector), Selector, Selector, options(Options, Selector)).
+    parse_file(Path, Selector, Selector, options(Options, Selector)).
 
 parse_first(YamlStr, Selector, Limits) ->
     Shape = mapping_shape(Limits),
@@ -236,18 +228,29 @@ mapping_shape(#{orderedMappings := true}) -> ordered;
 mapping_shape(_) -> dictionary.
 
 %% `ParseSelector` is the one errors in the file's text name.
-parse_file(Path, Selector, ParseSelector, Limits) ->
+parse_file(Given, Selector, ParseSelector, Limits) ->
+    Path = text(Given, Selector),
     case file:read_file(Path) of
         {ok, Content} ->
             parse_first(Content, ParseSelector, Limits);
         {error, Reason} ->
             Error0 = beamtalk_error:new(parse_error, 'Yaml'),
             Error1 = beamtalk_error:with_selector(Error0, Selector),
-            Error2 = beamtalk_error:with_details(Error1, #{path => Path, reason => Reason}),
+            Error2 = beamtalk_error:with_details(Error1, #{
+                path => path_detail(Path), reason => Reason
+            }),
             Error3 = beamtalk_error:with_hint(
                 Error2, <<"Check that the file exists and is readable">>
             ),
             beamtalk_result:from_tagged_tuple({error, Error3})
+    end.
+
+%% The FFI boundary hands a String argument over as its bytes, so an error's
+%% details have to make it a String again. A path that is not UTF-8 stays bytes.
+path_detail(Path) ->
+    case beamtalk_primitive:is_utf8(Path) of
+        true -> beamtalk_primitive:string_from_binary(Path);
+        false -> Path
     end.
 
 text({beamtalk_string, Bin}, _Selector) when is_binary(Bin) ->
