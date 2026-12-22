@@ -1,0 +1,126 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// `#orderedMappings => true`: mappings keep the order of their keys.
+TestCase subclass: YamlOrderedTest
+
+  ordered: text :: String -> YamlMapping =>
+    self mapping: (Yaml parse: text options: #{#orderedMappings => true}) unwrap
+
+  mapping: value :: Object -> YamlMapping =>
+    value match: [
+      m :: YamlMapping -> m;
+      _ -> self fail: "not a YamlMapping: {value printString}"
+    ]
+
+  number: value :: Object -> Integer =>
+    value match: [
+      n :: Integer -> n;
+      _ -> self fail: "not an Integer: {value printString}"
+    ]
+
+  list: value :: Object -> List =>
+    value match: [
+      l :: List -> l;
+      _ -> self fail: "not a List: {value printString}"
+    ]
+
+  testKeysAndValuesAreInFileOrder =>
+    m := self ordered: "c: 1\na: 2\nb: 3\n"
+    self assert: m class equals: YamlMapping
+    self assert: m keys equals: #("c", "a", "b")
+    self assert: m values equals: #(1, 2, 3)
+    // A block that writes a local cannot be passed to `keysAndValuesDo:`, so
+    // the entries are gathered in an Ets table.
+    seen := Ets new: #yamlOrderedTest type: #orderedSet
+    m keysAndValuesDo: [:k :v | seen at: v put: k]
+    self assert: seen keys equals: #(1, 2, 3)
+    self assert: ((seen keys) collect: [:v | seen at: v]) equals: #("c", "a", "b")
+    seen delete
+
+  testReadsLikeADictionary =>
+    m := self ordered: "c: 1\na: 2\n"
+    self assert: (m at: "a") equals: 2
+    self assert: (m at: "z" ifAbsent: [0]) equals: 0
+    self assert: (m at: "a" ifPresent: [:v | (self number: v) + 1]) equals: 3
+    self assert: (m includesKey: "c")
+    self deny: (m includesKey: "z")
+    self assert: m size equals: 2
+    self deny: m isEmpty
+    self should: [m at: "z"] raise: #key_error
+    total := 0
+    m do: [:v | total := total + (self number: v)]
+    self assert: total equals: 3
+
+  testOrderedAtEveryDepth =>
+    m := self ordered: "z:\n  y: 1\n  b: 2\nl:\n  - \{d: 1, c: 2}\n  - [\{f: 1, e: 2}]\n"
+    self assert: (self mapping: (m at: "z")) keys equals: #("y", "b")
+    #[first, second] := (self list: (m at: "l")) asArray
+    self assert: (self mapping: first) keys equals: #("d", "c")
+    self assert: (self mapping: (self list: second) first) keys equals: #("f", "e")
+
+  testEmptyMappingIsNotAnEmptySequence =>
+    m := self ordered: "a: \{}\nb: []\n"
+    self assert: (self mapping: (m at: "a")) isEmpty
+    self assert: (m at: "b") equals: #()
+    self deny: (m at: "a") =:= (m at: "b")
+
+  testEqualityIncludesOrder =>
+    ab := self ordered: "a: 1\nb: 2\n"
+    self assert: ab equals: (self ordered: "\{a: 1, b: 2}")
+    self assert: ab equals: (YamlMapping order: #("a", "b") table: #{"a" => 1, "b" => 2})
+    self deny: ab =:= (self ordered: "b: 2\na: 1\n")
+    self deny: ab =:= #{"a" => 1, "b" => 2}
+
+  testARepeatedKeyKeepsItsFirstPlaceAndLastValue =>
+    m := self ordered: "a: 1\nb: 2\na: 3\n"
+    self assert: m keys equals: #("a", "b")
+    self assert: m values equals: #(3, 2)
+    hex := self ordered: "1: x\nk: y\n0x1: z\n"
+    self assert: hex keys equals: #(1, "k")
+    self assert: (hex at: 1) equals: "z"
+
+  testWithUniqueKeys =>
+    options := #{#orderedMappings => true, #uniqueKeys => true}
+    m := self mapping: (Yaml parse: "b: 1\na: 2\n" options: options) unwrap
+    self assert: m keys equals: #("b", "a")
+    (Yaml parse: "b: 1\nb: 2\n" options: options) match: [
+      Result ok: _ -> self fail: "parsed";
+      Result error: e -> self assert: e kind equals: #duplicate_key
+    ]
+
+  testParseAllAndParseFile =>
+    options := #{#orderedMappings => true}
+    docs := (Yaml parseAll: "b: 1\na: 2\n---\nd: 1\nc: 2\n" options: options) unwrap
+    self assert: (docs collect: [:d | (self mapping: d) keys]) equals: #(#("b", "a"), #("d", "c"))
+    path := "{System getEnv: "TMPDIR" default: "/tmp"}/yaml_ordered_test_{System uniqueId}.yaml"
+    (File writeAll: path contents: "b: 1\na: 2\n") unwrap
+    fromFile := (Yaml parseFile: path options: options) unwrap
+    (File delete: path) unwrap
+    self assert: (self mapping: fromFile) keys equals: #("b", "a")
+
+  testAsDictionaryConvertsNestedMappings =>
+    m := self ordered: "z:\n  y: 1\nl:\n  - \{d: 1}\n"
+    self assert: m asDictionary equals: #{"z" => #{"y" => 1}, "l" => #(#{"d" => 1})}
+
+  testPrintStringShowsTheOrder =>
+    self
+      assert: (self ordered: "b: 1\na: \{d: x, c: 2}\n") printString
+      equals: "YamlMapping(\{""b"" => 1, ""a"" => YamlMapping(\{""d"" => ""x"", ""c"" => 2})})"
+
+  testDefaultIsStillADictionary =>
+    self
+      assert: (Yaml parse: "b: 1\na: 2\n") unwrap
+      equals: #{"a" => 2, "b" => 1}
+    self
+      assert: (Yaml parse: "a: 1" options: #{#orderedMappings => false}) unwrap
+      equals: #{"a" => 1}
+
+  testGenerateWritesTheEntries =>
+    m := self ordered: "b: 1\na: \{c: 2}\n"
+    self assert: (Yaml parse: (Yaml generate: m)) unwrap equals: m asDictionary
+
+  testOptionMustBeABoolean => self assertNotABoolean: #{#orderedMappings => 1}
+
+  assertNotABoolean: options :: Dictionary =>
+    self should: [Yaml parse: "a: 1" options: options] raise: #type_error

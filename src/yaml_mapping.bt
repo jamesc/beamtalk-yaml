@@ -1,0 +1,93 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+/// A YAML mapping that keeps the order of its keys, as
+/// `Yaml parse:options:` and its siblings answer with
+/// `#orderedMappings => true`.
+///
+/// It reads like a Dictionary (`at:`, `includesKey:`, `keys`, `do:`, ...) and
+/// goes through its entries in file order. It is its own class, so a mapping
+/// can be told from a sequence, and `{}` from `[]`.
+///
+/// Two mappings are equal only when they hold the same entries in the same
+/// order. A mapping is never equal to a Dictionary.
+///
+/// Beamtalk hands a local written inside a `keysAndValuesDo:` block back only
+/// for a Dictionary, so such a block fails on a YamlMapping. Loop over `keys`
+/// instead (`m keys do: [:k | ... m at: k]`), or use `do:` for the values.
+///
+/// `Yaml generate:` and `prettyPrint:` write its entries, but not their order.
+///
+/// ## Examples
+/// ```beamtalk
+/// m := (Yaml parse: "b: 1\na: 2" options: #{#orderedMappings => true}) unwrap
+/// m keys                       // => #("b", "a")
+/// m at: "a"                    // => 2
+/// ```
+sealed typed Value subclass: YamlMapping
+  /// The keys, in order. Every one is a key of `table`, once.
+  field: order :: List(Object) = #()
+  /// The values by key.
+  field: table :: Dictionary(Object, Object) = #{}
+
+  /// The keys in file order.
+  keys -> List(Object) => self.order
+
+  /// The values, in the order of their keys.
+  values -> List(Object) => self.order collect: [:key | self.table at: key]
+
+  /// The value of `key`; raises when there is none, as Dictionary does.
+  at: key :: Object -> Object => self.table at: key
+
+  at: key :: Object ifAbsent: block :: Block(Object) -> Object =>
+    self.table at: key ifAbsent: block
+
+  at: key :: Object ifPresent: block :: Block(Object, Object) -> Object =>
+    self.table at: key ifPresent: block
+
+  at: key :: Object
+      ifPresent: presentBlock :: Block(Object, Object)
+      ifAbsent: absentBlock :: Block(Object) -> Object =>
+    self.table at: key ifPresent: presentBlock ifAbsent: absentBlock
+
+  includesKey: key :: Object -> Boolean => self.table includesKey: key
+
+  size -> Integer => self.order size
+
+  isEmpty -> Boolean => self.order isEmpty
+
+  /// Evaluate `block` with each value, in order.
+  do: block :: Block(Object, Object) -> Nil =>
+    self.order do: [:key | block value: (self.table at: key)]
+    nil
+
+  /// Evaluate `block` with each key and value, in order.
+  keysAndValuesDo: block :: Block(Object, Object, Object) -> Nil =>
+    self.order do: [:key | block value: key value: (self.table at: key)]
+    nil
+
+  /// The same as `keysAndValuesDo:`, under Dictionary's other name for it.
+  doWithKey: block :: Block(Object, Object, Object) -> Nil =>
+    self keysAndValuesDo: block
+
+  /// The same entries as a Dictionary, which has no order. Mappings nested in
+  /// the values and keys, also inside lists, are converted too.
+  asDictionary -> Dictionary(Object, Object) =>
+    self.order
+      inject: #{}
+      into: [:result :key | result at: (self plain: key) put: (self plain: (self.table at: key))]
+
+  plain: value :: Object -> Object =>
+    value match: [
+      mapping :: YamlMapping -> mapping asDictionary;
+      list :: List -> list collect: [:each :: Object | self plain: each];
+      _ -> value
+    ]
+
+  asYaml -> Dictionary(Object, Object) => self asDictionary
+
+  /// The entries in order.
+  printString -> String =>
+    entries := self.order
+      collect: [:key | "{key printString} => {(self.table at: key) printString}"]
+    "YamlMapping(\{{entries join: ", "}})"
