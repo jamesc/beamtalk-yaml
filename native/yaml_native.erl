@@ -70,6 +70,12 @@ and heap limits of one call (see `run_limited/2`).
 %% and a large document takes two or three times as long.
 -define(INITIAL_WORDS_PER_BYTE, 12).
 -define(MAX_INITIAL_HEAP_WORDS, 8000000).
+%% The longest an implicit mapping key may be, in characters (YAML 1.2, 7.4.2).
+-define(MAX_IMPLICIT_KEY, 1024).
+%% The bytes of text fed to yamerl at a time (see `feed_text/2`).
+-define(CHUNK_BYTES, 512).
+%% How far apart the marks of a line are, in characters (see `line_marks/1`).
+-define(MARK_STEP, 64).
 
 -include_lib("beamtalk_runtime/include/beamtalk.hrl").
 -include_lib("kernel/include/logger.hrl").
@@ -667,6 +673,27 @@ ensure_yamerl_started(Selector) ->
 
 -spec construct(binary(), atom(), boolean()) -> list().
 construct(YamlStr, Selector, Unique) ->
+    %% A text too short to hold a key candidate that expires gains nothing from
+    %% being fed in chunks, nor does one without a flow collection.
+    Chunked =
+        byte_size(YamlStr) > ?MAX_IMPLICIT_KEY andalso
+            binary:match(YamlStr, [<<"[">>, <<"{">>]) =/= nomatch,
+    case Chunked of
+        false ->
+            construct(YamlStr, Selector, Unique, fun yamerl_constr:last_chunk/2);
+        true ->
+            try
+                construct(YamlStr, Selector, Unique, fun feed_text/2)
+            catch
+                _:_ ->
+                    %% Invalid, or it has a key longer than YAML allows, which
+                    %% yamerl accepts: read whole, for yamerl's own answer.
+                    _ = [erase(Key) || Key <- [yaml_stream_end, yaml_line, yaml_duplicates]],
+                    construct(YamlStr, Selector, Unique, fun yamerl_constr:last_chunk/2)
+            end
+    end.
+
+construct(YamlStr, Selector, Unique, Feed) ->
     Constr = yamerl_constr:new(string, [{detailed_constr, true}]),
     %% Only text with an `&` can hold an anchor.
     Lines =
@@ -684,6 +711,7 @@ construct(YamlStr, Selector, Unique) ->
         Constr,
         anchor_fun(Receiver, #{
             lines => Lines,
+            marks => line_marks(Lines),
             anchors => flow_anchors(Lines),
             %% Positions of the anchors already handed over.
             moved => #{},
@@ -695,7 +723,7 @@ construct(YamlStr, Selector, Unique) ->
         })
     ),
     try
-        yamerl_constr:last_chunk(Hooked, YamlStr)
+        Feed(Hooked, YamlStr)
     catch
         throw:{yamerl_exception, Errors} = Exception:Stack ->
             %% Set at the end of the stream, so absent when parsing stopped early.
@@ -709,6 +737,72 @@ construct(YamlStr, Selector, Unique) ->
                     erlang:raise(throw, Exception, Stack)
             end
     end.
+
+%%% A flow collection may turn out to be a mapping key (`[a, b]: c`), so yamerl
+%%% holds back every token from its start to its end, and goes through all of
+%%% them for each new one: the time grows with the square of the collection's
+%%% size. YAML limits such a key to 1024 characters, so a longer collection is
+%%% not one. yamerl does not use that, so the text is fed to it in chunks, and
+%%% between chunks the candidates that have grown too long are withdrawn.
+%%%
+%%% When a withdrawn candidate is followed by a `:` after all, yamerl reports an
+%%% error (a value that is not allowed there, or a collection right after
+%%% another), never a value; `construct/3` then reads the text whole.
+
+feed_text(Constr, <<Chunk:?CHUNK_BYTES/binary, Rest/binary>>) when Rest =/= <<>> ->
+    {continue, Next} = yamerl_constr:next_chunk(Constr, Chunk),
+    feed_text(expire_keys(Next), Rest);
+feed_text(Constr, Last) ->
+    yamerl_constr:last_chunk(Constr, Last).
+
+%% Positions in yamerl 0.10.0's `#yamerl_parser{}` and `#impl_key{}`, whose
+%% header cannot be included. If they do not hold what is expected, the parser
+%% is left alone: it is slower then, but reads the same.
+-define(PARSER_CHARS_IDX, 9).
+-define(PARSER_PARENT_COLLS, 20).
+-define(PARSER_CUR_COLL, 21).
+-define(PARSER_IK_STACK, 25).
+
+expire_keys(Parser) when
+    element(1, Parser) =:= yamerl_parser,
+    is_integer(element(?PARSER_CHARS_IDX, Parser)),
+    is_list(element(?PARSER_PARENT_COLLS, Parser)),
+    is_tuple(element(?PARSER_CUR_COLL, Parser)),
+    is_list(element(?PARSER_IK_STACK, Parser))
+->
+    case element(?PARSER_IK_STACK, Parser) of
+        [Newest | Keys] ->
+            Oldest = element(?PARSER_CHARS_IDX, Parser) - ?MAX_IMPLICIT_KEY,
+            Colls = [element(?PARSER_CUR_COLL, Parser) | element(?PARSER_PARENT_COLLS, Parser)],
+            setelement(?PARSER_IK_STACK, Parser, [Newest | expire_keys(Keys, Colls, Oldest)]);
+        [] ->
+            Parser
+    end;
+expire_keys(Parser) ->
+    Parser.
+
+%% `Keys` holds, innermost first, one entry for each open flow collection: the
+%% candidate that it is a key. The pair in `[a: b]` counts as a collection of
+%% its own in `Colls`, without an entry. Within a flow mapping a collection
+%% that is no key's value is always a key, so its entry stays.
+expire_keys(Keys, [Coll | Colls], Oldest) when
+    element(1, Coll) =:= fcoll, element(2, Coll) =:= single_mapping
+->
+    expire_keys(Keys, Colls, Oldest);
+expire_keys([Key | Keys], [Coll, Parent | Colls], Oldest) when element(1, Coll) =:= fcoll ->
+    Key1 =
+        case Key of
+            {impl_key, true, false, Line, Column, Start, Token} when
+                Start < Oldest,
+                element(1, Parent) =:= bcoll orelse element(2, Parent) =:= sequence
+            ->
+                {impl_key, false, false, Line, Column, Start, Token};
+            _ ->
+                Key
+        end,
+    [Key1 | expire_keys(Keys, [Parent | Colls], Oldest)];
+expire_keys(Keys, _Colls, _Oldest) ->
+    Keys.
 
 %% `Held` are the anchors handed over that yamerl never released: each explains
 %% one "multiple anchor properties" error, at the next anchor after it.
@@ -910,10 +1004,9 @@ anchor_for(#yamerl_collection_start{style = flow, line = L, column = C, kind = K
     end;
 anchor_for(
     #yamerl_scalar{style = flow, substyle = plain, text = "", line = L, column = C},
-    #{anchored := false, lines := Lines}
+    #{anchored := false, lines := Lines, marks := Marks}
 ) when L =< tuple_size(Lines) ->
-    Text = element(L, Lines),
-    case lists:nthtail(min(C - 1, length(Text)), Text) of
+    case text_at(L, C, Marks) of
         [Indicator | Rest] when
             Indicator =:= $:;
             Indicator =:= $-;
@@ -1162,7 +1255,8 @@ guard_docs(Source, Docs, Selector) ->
             [{yamerl_seq, yamerl_node_seq, "tag:yaml.org,2002:seq", [], [nil_node()], 1}];
         _ ->
             Lines = source_lines(Source),
-            lists:foreach(fun(Doc) -> guard_root(Doc, Lines, Selector) end, Docs),
+            Marks = line_marks(Lines),
+            lists:foreach(fun(Doc) -> guard_root(Doc, Lines, Marks, Selector) end, Docs),
             Docs
     end.
 
@@ -1185,7 +1279,31 @@ source_lines(Source) ->
     Broken = lists:flatten(string:replace(Unix, "\r", "\n", all)),
     list_to_tuple(string:split(Broken, "\n", all)).
 
-guard_root({yamerl_null, _, _, Pres}, Lines, Selector) ->
+%% For each line, the text from every 64th column on, so that the text at a
+%% column of a very long line is found without walking the line up to it.
+line_marks(Lines) ->
+    list_to_tuple([list_to_tuple(marks(Line)) || Line <- tuple_to_list(Lines)]).
+
+marks(Text) ->
+    case drop(?MARK_STEP, Text) of
+        [] -> [Text];
+        Rest -> [Text | marks(Rest)]
+    end.
+
+%% The text of a line from `Column` on; empty past its end.
+text_at(Line, Column, Marks) ->
+    LineMarks = element(Line, Marks),
+    case (Column - 1) div ?MARK_STEP + 1 of
+        N when N =< tuple_size(LineMarks) ->
+            drop((Column - 1) rem ?MARK_STEP, element(N, LineMarks));
+        _ ->
+            []
+    end.
+
+drop(N, [_ | Rest]) when N > 0 -> drop(N - 1, Rest);
+drop(_, Text) -> Text.
+
+guard_root({yamerl_null, _, _, Pres}, Lines, _Marks, Selector) ->
     %% A null document positioned on a line holding only blanks and a tab:
     %% yamerl read the tab as the start of a document.
     case node_line(Pres, Lines) of
@@ -1201,30 +1319,30 @@ guard_root({yamerl_null, _, _, Pres}, Lines, Selector) ->
         none ->
             ok
     end;
-guard_root(Node, Lines, Selector) ->
-    guard_node(Node, -1, Lines, Selector).
+guard_root(Node, Lines, Marks, Selector) ->
+    guard_node(Node, -1, Lines, Marks, Selector).
 
-guard_node({yamerl_map, _, _, Pres, Pairs}, _Parent, Lines, Selector) ->
+guard_node({yamerl_map, _, _, Pres, Pairs}, _Parent, Lines, Marks, Selector) ->
     Indent = node_column(Pres) - 1,
     lists:foreach(
         fun({K, V}) ->
-            guard_node(K, Indent, Lines, Selector),
-            guard_node(V, Indent, Lines, Selector)
+            guard_node(K, Indent, Lines, Marks, Selector),
+            guard_node(V, Indent, Lines, Marks, Selector)
         end,
         Pairs
     );
-guard_node({yamerl_seq, _, _, Pres, Items, _}, _Parent, Lines, Selector) ->
+guard_node({yamerl_seq, _, _, Pres, Items, _}, _Parent, Lines, Marks, Selector) ->
     Indent = node_column(Pres) - 1,
-    lists:foreach(fun(I) -> guard_node(I, Indent, Lines, Selector) end, Items);
-guard_node({yamerl_str, _, _, Pres, _}, ParentIndent, Lines, Selector) ->
+    lists:foreach(fun(I) -> guard_node(I, Indent, Lines, Marks, Selector) end, Items);
+guard_node({yamerl_str, _, _, Pres, _}, ParentIndent, Lines, Marks, Selector) ->
     case node_line(Pres, Lines) of
-        {Line, Text} ->
-            Rest = skip_properties(lists:nthtail(min(node_column(Pres) - 1, length(Text)), Text)),
+        {Line, _} ->
+            Rest = skip_properties(text_at(Line, node_column(Pres), Marks)),
             guard_scalar(Rest, Line, ParentIndent, Lines, Selector);
         none ->
             ok
     end;
-guard_node(_Other, _Parent, _Lines, _Selector) ->
+guard_node(_Other, _Parent, _Lines, _Marks, _Selector) ->
     ok.
 
 %% What the scalar's first character says about its style.

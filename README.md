@@ -84,6 +84,10 @@ Text of up to 64 KiB with no final line break is parsed twice (once with a line
 break added, to reject unfinished input at once), and both count towards
 `#timeout`.
 
+Parsing time grows in step with the text, for long lines and large flow collections (minified JSON) too.
+Two kinds of text are still slow beyond a few tens of KB in flow style, and may answer `timeout`: invalid text, and
+text using a flow collection of more than 1024 characters as a mapping key, which YAML allows only after a `? `.
+
 ### Duplicate keys
 
 YAML requires the keys of a mapping to be unique. For compatibility, parsing
@@ -196,7 +200,9 @@ flow collection or of an empty node to a later node (`a: &x [1, 2]` then `b: *x`
   directives (`%TAG`, `!!set`, `!!omap`, `!!binary`), some anchors, and explicit or empty
   keys.
 - yamerl crashes, answering a `parse_error`, when a nested block sequence ends in an
-  anchored empty entry and a less indented line follows (`a:`, `  - &x`, `b: 1`).
+  anchored empty entry and a less indented line follows (`a:`, `  - &x`, `b: 1`). The
+  same can happen after an empty value in a flow collection (`a:`, `  - {x: }`, `b: 1`);
+  write `null` there instead.
 - The constructs above raise an error instead of parsing.
 - YAML tags other than the core schema and anchors with custom tags are not supported.
 

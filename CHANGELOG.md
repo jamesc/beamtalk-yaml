@@ -27,5 +27,8 @@
   line break is now an error, as it already was with one.
 - A large document parses faster: the worker no longer copies the tree it is
   building over and over in garbage collection.
+- Long lines and large flow collections parse in time proportional to their size
+  instead of its square: 57 KB of minified JSON on one line took about 3 s, more
+  than the default time limit, and now takes about 0.04 s.
 - An alias to an anchor on an empty node (`a: &x`, `b: 1`, `c: *x`) is `nil`
   instead of a later node's value.
