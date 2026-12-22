@@ -454,9 +454,11 @@ shorten_quoted(Message) ->
         Parts ->
             iolist_to_binary(
                 lists:join($", [
-                    case N rem 2 of
-                        0 -> key_name(Part);
-                        1 -> Part
+                    case {N rem 2, Part} of
+                        %% A standard tag's URI holds colons and no value.
+                        {0, <<"tag:", _/binary>>} -> Part;
+                        {0, _} -> key_name(Part);
+                        {1, _} -> Part
                     end
                  || {N, Part} <- lists:enumerate(Parts)
                 ])
@@ -774,8 +776,10 @@ key_fun(Fun, Stack, Anchors) ->
             {ok, key_fun(feed(Fun, Token), Stack1, Anchors1)}
     end.
 
-scan_key(#yamerl_doc_start{}, _Stack, _Anchors) ->
-    {[], #{}};
+scan_key(#yamerl_doc_start{version = Version}, _Stack, _Anchors) ->
+    %% A `%YAML 1.0` or `1.1` document reads more plain keys as booleans and
+    %% numbers, so which schema applies is kept beside its anchors.
+    {[], #{yaml11 => Version =:= {1, 0} orelse Version =:= {1, 1}}};
 scan_key(#yamerl_anchor{name = Name}, Stack, Anchors) ->
     {Stack, Anchors#{pending => Name}};
 scan_key(#yamerl_collection_start{kind = Kind}, Stack, Anchors) ->
@@ -798,7 +802,8 @@ scan_key(#yamerl_mapping_key{}, [{map, _, Seen} | Stack], Anchors) ->
 scan_key(#yamerl_mapping_value{}, Stack, Anchors) ->
     {key_taken(Stack), Anchors};
 scan_key(#yamerl_scalar{line = Line, column = Column} = Token, Stack, Anchors) ->
-    Scalar = {key_identity(Token), Token#yamerl_scalar.text},
+    Yaml11 = maps:get(yaml11, Anchors, false),
+    Scalar = {key_identity(Token, Yaml11), Token#yamerl_scalar.text},
     Anchors1 =
         case maps:take(pending, Anchors) of
             {Name, Rest} -> Rest#{Name => Scalar};
@@ -842,47 +847,50 @@ reversed_duplicates() ->
     end.
 
 %% Two keys are the same when they read as the same value: `a` and `"a"`, or
-%% `1` and `0x1`, but not `1` and `"1"`.
-key_identity(#yamerl_scalar{tag = #yamerl_tag{uri = Uri}, text = Text}) when
+%% `1` and `0x1`, but not `1` and `"1"`. yamerl's schema for the document does
+%% the reading; text that cannot be anything but a string is not handed to it.
+key_identity(#yamerl_scalar{tag = #yamerl_tag{uri = Uri}, text = Text}, _Yaml11) when
     Uri =:= {non_specific, "!"}; Uri =:= "tag:yaml.org,2002:str"
 ->
     {string, Text};
-key_identity(#yamerl_scalar{text = Text}) when
-    Text =:= ""; Text =:= "~"; Text =:= "null"; Text =:= "Null"; Text =:= "NULL"
-->
-    null;
-key_identity(#yamerl_scalar{text = Text}) when
-    Text =:= "true"; Text =:= "True"; Text =:= "TRUE"
-->
+key_identity(#yamerl_scalar{text = Text}, Yaml11) ->
+    case may_be_typed(Text, Yaml11) of
+        true -> read_key(Text, Yaml11);
+        false -> {string, Text}
+    end.
+
+may_be_typed([], _Yaml11) ->
     true;
-key_identity(#yamerl_scalar{text = Text}) when
-    Text =:= "false"; Text =:= "False"; Text =:= "FALSE"
-->
-    false;
-key_identity(#yamerl_scalar{text = [First | _] = Text}) when
-    First >= $0, First =< $9; First =:= $+; First =:= $-; First =:= $.
-->
-    %% yamerl's own integer reading; a float, which is rarer, is left to it too.
-    case yamerl_node_int:string_to_integer(Text) of
-        error -> float_identity(Text);
+may_be_typed([First | _] = Text, Yaml11) ->
+    (First >= $0 andalso First =< $9) orelse
+        lists:member(First, "+-.~") orelse
+        lists:member(Text, ["null", "Null", "NULL", "true", "True", "TRUE"]) orelse
+        lists:member(Text, ["false", "False", "FALSE"]) orelse
+        (Yaml11 andalso
+            lists:member(string:lowercase(Text), ["y", "n", "yes", "no", "on", "off"])).
+
+%% Plain decimal integers, the common numeric key, are read without a parse.
+read_key([First | Rest] = Text, false) when First >= $1, First =< $9 ->
+    case yamerl_node_int:base10_to_integer(Rest, First - $0) of
+        error -> parse_key(Text, false);
         Integer -> Integer
     end;
-key_identity(#yamerl_scalar{text = Text}) ->
-    {string, Text}.
+read_key(Text, Yaml11) ->
+    parse_key(Text, Yaml11).
 
-float_identity(Text) ->
-    Shape =
-        "^[-+]?((\\.[0-9]+|[0-9]+(\\.[0-9]*)?)([eE][-+]?[0-9]+)?|\\.(inf|Inf|INF|nan|NaN|NAN))$",
-    case re:run(Text, Shape, [{capture, none}, unicode]) of
-        nomatch ->
-            {string, Text};
-        match ->
-            try yamerl_constr:string(unicode:characters_to_binary(Text)) of
-                [Value] when is_number(Value); is_atom(Value) -> Value;
-                _ -> {string, Text}
-            catch
-                _:_ -> {string, Text}
-            end
+parse_key([], _Yaml11) ->
+    null;
+parse_key(Text, Yaml11) ->
+    Directive =
+        case Yaml11 of
+            true -> "%YAML 1.1\n--- ";
+            false -> ""
+        end,
+    try yamerl_constr:string(unicode:characters_to_binary([Directive, Text])) of
+        [Value] when is_number(Value); is_atom(Value) -> Value;
+        _ -> {string, Text}
+    catch
+        _:_ -> {string, Text}
     end.
 
 %% The anchor in the source that `Token` should have been given, if any.

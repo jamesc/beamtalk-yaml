@@ -138,6 +138,18 @@ TestCase subclass: YamlErrorTest
     self assert: (Yaml parseAll: "~\n") unwrap equals: #(nil)
     self assert: (Yaml parseAll: "---\n") unwrap equals: #(nil)
 
+  testKeysOfAYaml11Document =>
+    #("yes: 1\ntrue: 2\n", "Off: 1\nfalse: 2\n", "012: 1\n10: 2\n", "1_0: 1\n10: 2\n") do: [:keys |
+      self assert: (self unique: "%YAML 1.1\n---\n{keys}") kind equals: #duplicate_key
+      self assert: (Yaml parse: keys options: #{#uniqueKeys => true}) isOk
+    ]
+
+  testMessageKeepsAStandardTag =>
+    self
+      assertError: "a: !!foo 1\n"
+      line: 1
+      message: "Tag ""tag:yaml.org,2002:foo"" unrecognized by any module"
+
   testDuplicateDetailsShape =>
     e := self unique: "a: 1\na: 2\n"
     self assert: (e details at: #duplicates) equals: #(#{#key => "a", #line => 2, #column => 1})
