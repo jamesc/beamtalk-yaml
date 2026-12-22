@@ -393,8 +393,10 @@ parse_yaml_string(YamlStr, Selector, Overrides, Convert) ->
 parse_worker(YamlStr, Selector, Unique, Convert) ->
     try
         ok = probe_final_newline(YamlStr, Selector),
-        Docs = [unwrap_doc(D) || D <- construct(YamlStr, Selector, Unique)],
-        Convert(guard_docs(YamlStr, Docs, Selector))
+        %% `Read` is the text the documents' positions are in.
+        {Constructed, Read} = construct_spelled(YamlStr, Selector, Unique),
+        Docs = [unwrap_doc(D) || D <- Constructed],
+        Convert(guard_docs(Read, Docs, Selector))
     of
         Value ->
             case duplicates() of
@@ -436,20 +438,29 @@ problem({yamerl_exception, [_ | _] = Errors}, Source) ->
         false ->
             #{line => line_of_byte(Extra, Source), message => Message}
     end;
-problem(_Crash, _Source) ->
-    %% yamerl crashed, so it names no place: the line it had got to.
-    Line =
-        case get(yaml_line) of
-            undefined -> 1;
-            Reached -> Reached
-        end,
+problem(yaml_empty_value, _Source) ->
     #{
-        line => Line,
+        line => reached_line(),
+        message => <<
+            "the YAML parser cannot read an empty value before a less "
+            "indented line (write `null` for the empty value)"
+        >>
+    };
+problem(_Crash, _Source) ->
+    #{
+        line => reached_line(),
         message => <<
             "the YAML parser could not read this text "
             "(look for a tab or a control character)"
         >>
     }.
+
+%% yamerl crashed, so it names no place: the line it had got to.
+reached_line() ->
+    case get(yaml_line) of
+        undefined -> 1;
+        Reached -> Reached
+    end.
 
 %% The line of the byte that an encoding error names.
 line_of_byte(Extra, Source) ->
@@ -551,7 +562,7 @@ probe_final_newline(YamlStr, Selector) ->
             beamtalk_primitive:is_utf8(YamlStr),
     case Probe of
         true ->
-            _ = construct(<<YamlStr/binary, $\n>>, Selector, false),
+            _ = construct_spelled(<<YamlStr/binary, $\n>>, Selector, false),
             %% Set by the token function; the real parse must not see it.
             _ = erase(yaml_stream_end),
             _ = erase(yaml_line),
@@ -648,6 +659,244 @@ ensure_yamerl_started(Selector) ->
             Error3 = beamtalk_error:with_details(Error2, #{reason => Reason}),
             {error, Error3}
     end.
+
+%%% ============================================================================
+%%% Internal Functions — Empty nodes that crash yamerl
+%%% ============================================================================
+%%%
+%%% yamerl emits some empty nodes late (an anchored `- &x`, the value in
+%%% `{x: }`), and then miscounts where the next mapping key goes: a less
+%%% indented key after one crashes it. When it does, those nodes are written out
+%%% as `~`, which means the same, and the text is parsed again. A place for a
+%%% `~` is only guessed from the source, so the answer is kept only when yamerl
+%%% reads every `~` added as a null node of its own, where it was added. One
+%%% inside a string or a comment is not, and is left out of the next try.
+%%% A site is `{Line, Offset}`: a line and the characters before the `~`.
+
+%% `construct/3`, answering the documents and the text they were read from.
+construct_spelled(YamlStr, Selector, Unique) ->
+    try
+        {construct(YamlStr, Selector, Unique), YamlStr}
+    catch
+        error:badarg:Stack ->
+            case Stack of
+                [{lists, split, _, _}, {yamerl_parser, do_queue_token, _, _} | _] ->
+                    case spell_out(YamlStr, Selector, Unique) of
+                        none -> erlang:raise(error, yaml_empty_value, Stack);
+                        Spelled -> Spelled
+                    end;
+                _ ->
+                    erlang:raise(error, badarg, Stack)
+            end
+    end.
+
+spell_out(YamlStr, Selector, Unique) ->
+    case unicode:characters_to_list(YamlStr) of
+        [16#FEFF | Chars] -> spell_out_chars(Chars, Selector, Unique);
+        Chars when is_list(Chars) -> spell_out_chars(Chars, Selector, Unique);
+        _ -> none
+    end.
+
+spell_out_chars(Chars, Selector, Unique) ->
+    %% Lines and the breaks between them, in turn: `[Line, Break, ..., Line]`.
+    Parts = re:split(Chars, "(\r\n|\r|\n)", [unicode, {return, list}]),
+    Lines = [Line || {N, Line} <- lists:enumerate(Parts), N rem 2 =:= 1],
+    Reached = [{Key, get(Key)} || Key <- [yaml_line, yaml_duplicates]],
+    case try_sites(empty_sites(Lines), Parts, Selector, Unique) of
+        none ->
+            %% The first parse's line is the one the error names.
+            _ = [put(Key, Value) || {Key, Value} <- Reached, Value =/= undefined],
+            none;
+        Spelled ->
+            Spelled
+    end.
+
+try_sites([], _Parts, _Selector, _Unique) ->
+    none;
+try_sites(Sites, Parts, Selector, Unique) ->
+    Text = unicode:characters_to_binary(write_sites(Parts, Sites, 1)),
+    _ = [erase(Key) || Key <- [yaml_stream_end, yaml_line, yaml_duplicates]],
+    try construct(Text, Selector, Unique) of
+        Docs ->
+            Nulls = lists:foldl(fun null_positions/2, #{}, [unwrap_doc(D) || D <- Docs]),
+            Written = written_positions(Sites),
+            case [Site || {Site, At} <- Written, is_map_key(At, Nulls)] of
+                Sites ->
+                    restore_columns(Written),
+                    {Docs, Text};
+                Confirmed ->
+                    try_sites(Confirmed, Parts, Selector, Unique)
+            end
+    catch
+        _:_ -> none
+    end.
+
+%% Where each site's `~` is in the written text, as yamerl counts: the line and
+%% column, after the `~`s added before it on that line.
+written_positions(Sites) ->
+    {Written, _} = lists:mapfoldl(
+        fun({Line, Offset} = Site, Added) ->
+            Before = maps:get(Line, Added, 0),
+            At = {Line, Offset + 2 + 2 * Before},
+            {{Site, At}, Added#{Line => Before + 1}}
+        end,
+        #{},
+        Sites
+    ),
+    Written.
+
+%% Duplicate keys were found in the written text; name their columns in the
+%% text as given.
+restore_columns(Written) ->
+    case get(yaml_duplicates) of
+        undefined ->
+            ok;
+        Found ->
+            _ = put(yaml_duplicates, [
+                D#{
+                    column := Column -
+                        2 * length([x || {_, {L, C}} <- Written, L =:= Line, C < Column])
+                }
+             || #{line := Line, column := Column} = D <- Found
+            ]),
+            ok
+    end.
+
+write_sites([Line | Rest], Sites, N) ->
+    {Here, Later} = lists:splitwith(fun({L, _}) -> L =:= N end, Sites),
+    Written = lists:foldr(
+        fun({_, Offset}, Text) ->
+            {Before, After} = lists:split(Offset, Text),
+            Before ++ " ~" ++ After
+        end,
+        Line,
+        Here
+    ),
+    case Rest of
+        [Break | Lines] -> [Written, Break | write_sites(Lines, Later, N + 1)];
+        [] -> [Written]
+    end.
+
+null_positions({yamerl_null, _, _, Pres}, Found) ->
+    Found#{{proplists:get_value(line, Pres), node_column(Pres)} => true};
+null_positions({yamerl_seq, _, _, _, Items, _}, Found) ->
+    lists:foldl(fun null_positions/2, Found, Items);
+null_positions({yamerl_map, _, _, _, Pairs}, Found) ->
+    lists:foldl(
+        fun({K, V}, Acc) -> null_positions(V, null_positions(K, Acc)) end, Found, Pairs
+    );
+null_positions(_Scalar, Found) ->
+    Found.
+
+%% Where an empty node may be: in a flow collection, after a `:`, anchor or
+%% tag that a `,`, `]` or `}` follows; outside one, after an anchor or tag that
+%% nothing on its line or below it can belong to. Quoted scalars, comments and
+%% block scalars are passed over, roughly: a `~` in one would be left out, or
+%% would only cost the retry. `State` is `{Quote, Depth}`: the quote a scalar is
+%% open with, or `none`, and the number of open flow collections.
+empty_sites(Lines) ->
+    empty_sites(Lines, 1, {none, 0}).
+
+empty_sites([Line | Later], N, State) ->
+    Indent = content_indent(Line),
+    Dedents = fun() -> next_indent(Later) < Indent end,
+    {Sites, Block, State1} = line_sites(Line, 0, $\s, State, Dedents),
+    {Next, Skipped} =
+        case Block of
+            true -> skip_block(Later, leading_spaces(Line));
+            false -> {Later, 0}
+        end,
+    [{N, Offset} || Offset <- Sites] ++ empty_sites(Next, N + 1 + Skipped, State1);
+empty_sites([], _N, _State) ->
+    [].
+
+%% The lines after a block scalar's text, and how many it took.
+skip_block(Lines, Indent) ->
+    {Text, Rest} = lists:splitwith(
+        fun(L) -> string:trim(L, both, " \t") =:= [] orelse leading_spaces(L) > Indent end,
+        Lines
+    ),
+    {Rest, length(Text)}.
+
+%% The sites of a line from `Offset` on, whether it opens a block scalar, and
+%% the state at its end. `Prev` is the character before.
+line_sites([$\\, _ | Rest], Offset, _Prev, {$", _} = State, Dedents) ->
+    line_sites(Rest, Offset + 2, $\\, State, Dedents);
+line_sites([Quote | Rest], Offset, _Prev, {Quote, Depth}, Dedents) ->
+    line_sites(Rest, Offset + 1, Quote, {none, Depth}, Dedents);
+line_sites([C | Rest], Offset, _Prev, {Quote, _} = State, Dedents) when Quote =/= none ->
+    line_sites(Rest, Offset + 1, C, State, Dedents);
+line_sites([C | Rest], Offset, Prev, {none, Depth} = State, Dedents) ->
+    %% Whether a node may start here.
+    Starts = lists:member(Prev, " \t[{,:"),
+    case C of
+        $# when Prev =:= $\s; Prev =:= $\t ->
+            {[], false, State};
+        _ when Starts, (C =:= $" orelse C =:= $') ->
+            line_sites(Rest, Offset + 1, C, {C, Depth}, Dedents);
+        _ when (C =:= $[ orelse C =:= $\{), (Starts orelse Depth > 0) ->
+            line_sites(Rest, Offset + 1, C, {none, Depth + 1}, Dedents);
+        _ when (C =:= $] orelse C =:= $\}), Depth > 0 ->
+            line_sites(Rest, Offset + 1, C, {none, Depth - 1}, Dedents);
+        $: when Depth > 0 ->
+            add_site(
+                flow_end_next(Rest), Offset + 1, line_sites(Rest, Offset + 1, C, State, Dedents)
+            );
+        _ when Starts, (C =:= $& orelse C =:= $!) ->
+            {Name, After} = lists:splitwith(fun is_anchor_char/1, Rest),
+            End = Offset + 1 + length(Name),
+            Ends =
+                case Depth of
+                    0 -> ends_line(After) andalso Dedents();
+                    _ -> flow_end_next(After)
+                end,
+            add_site(Ends, End, line_sites(After, End, C, State, Dedents));
+        _ when Starts, Depth =:= 0, (C =:= $| orelse C =:= $>) ->
+            Header = lists:dropwhile(fun(X) -> lists:member(X, "+-123456789") end, Rest),
+            case ends_line(Header) of
+                true -> {[], true, State};
+                false -> line_sites(Rest, Offset + 1, C, State, Dedents)
+            end;
+        _ ->
+            line_sites(Rest, Offset + 1, C, State, Dedents)
+    end;
+line_sites([], _Offset, _Prev, State, _Dedents) ->
+    {[], false, State}.
+
+add_site(true, Offset, {Sites, Block, State}) -> {[Offset | Sites], Block, State};
+add_site(false, _Offset, Found) -> Found.
+
+%% Whether only blanks and a comment are left.
+ends_line(Text) ->
+    case string:trim(Text, leading, " \t") of
+        [] -> true;
+        [C | _] -> C =:= $#
+    end.
+
+flow_end_next(Text) ->
+    case string:trim(Text, leading, " \t") of
+        [C | _] -> C =:= $, orelse C =:= $] orelse C =:= $\};
+        [] -> false
+    end.
+
+%% The column (from 0) of the innermost block node that starts a line: its
+%% indentation, counting any `- ` and `? ` as part of it.
+content_indent([$\s | Rest]) ->
+    1 + content_indent(Rest);
+content_indent([C, $\s | Rest]) when C =:= $-; C =:= $? ->
+    2 + content_indent(Rest);
+content_indent(_) ->
+    0.
+
+%% The indentation of the next line that holds more than a comment, or -1.
+next_indent([Line | Later]) ->
+    case string:trim(Line, leading, " \t") of
+        [] -> next_indent(Later);
+        [$# | _] -> next_indent(Later);
+        _ -> leading_spaces(Line)
+    end;
+next_indent([]) ->
+    -1.
 
 %%% ============================================================================
 %%% Internal Functions — Anchors on flow collections and empty nodes

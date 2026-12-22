@@ -211,8 +211,10 @@ Parsing is done by [yamerl](https://github.com/yakaz/yamerl), which gets a few c
 wrong without reporting an error. `Yaml` corrects the ones it can recognise from yamerl's
 output (the stream `-` is `#(nil)`). It also works around yamerl attaching the anchor of a
 flow collection or of an empty node to a later node (`a: &x [1, 2]` then `b: *x` is
-`#(1, 2)`; `a: &x` then `b: *x` is `nil`). For the others it raises an `unsupported_construct` error (`e kind`) whose
-`details` name the `feature`, instead of returning a wrong value:
+`#(1, 2)`; `a: &x` then `b: *x` is `nil`), and writes empty values out as `~` when yamerl
+crashes on one (see [Known gaps](#known-gaps)). For the others it raises an
+`unsupported_construct` error (`e kind`) whose `details` name the `feature`, instead of
+returning a wrong value:
 
 - a folded block scalar (`>`) with a more-indented line directly before a regular line
 - a block scalar ending in a line of only whitespace with no line break after it
@@ -228,10 +230,11 @@ flow collection or of an empty node to a later node (`a: &x [1, 2]` then `b: *x`
   and some malformed flow collections) and rejects 27 valid ones: tag handles and
   directives (`%TAG`, `!!set`, `!!omap`, `!!binary`), some anchors, and explicit or empty
   keys.
-- yamerl crashes, answering a `parse_error`, when a nested block sequence ends in an
-  anchored empty entry and a less indented line follows (`a:`, `  - &x`, `b: 1`). The
-  same can happen after an empty value in a flow collection (`a:`, `  - {x: }`, `b: 1`);
-  write `null` there instead.
+- yamerl crashes when a less indented key follows an empty value it has not yet
+  emitted. `Yaml` reads an anchored or `!!null` empty entry (`- &x`) and a flow
+  value left empty (`{x: }`) there as null. A flow key with no `:` (`{x}`,
+  `{? x}`) or an empty tagged string (`- !!str`) in that place still answers a
+  `parse_error`; write `null`, or `""` for the string.
 - The constructs above raise an error instead of parsing.
 - YAML tags other than the core schema and anchors with custom tags are not supported.
 
