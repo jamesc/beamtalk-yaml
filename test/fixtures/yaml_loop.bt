@@ -1,0 +1,8 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// Fixture: an `asYaml` that answers the receiver, which `Yaml` rejects as a cycle.
+
+Value subclass: YamlLoop
+
+  asYaml => self

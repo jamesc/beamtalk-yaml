@@ -100,16 +100,8 @@ Returns `Result ok: value` on success, `Result error:` on invalid YAML.
 Type error (non-String argument) still raises.
 """.
 -spec 'parse:'(binary() | beamtalk_string:t()) -> beamtalk_result:t().
-'parse:'({beamtalk_string, YamlStr}) when is_binary(YamlStr) ->
-    %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
-    'parse:'(YamlStr);
-'parse:'(YamlStr) when is_binary(YamlStr) ->
-    parse_first(YamlStr, 'parse:', #{});
-'parse:'(_) ->
-    Error0 = beamtalk_error:new(type_error, 'Yaml'),
-    Error1 = beamtalk_error:with_selector(Error0, 'parse:'),
-    Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
-    beamtalk_error:raise(Error2).
+'parse:'(Yaml) ->
+    parse_first(text(Yaml, 'parse:'), 'parse:', #{}).
 
 -doc """
 Parse a YAML string containing multiple documents.
@@ -119,16 +111,8 @@ Returns `Result ok: list` where list contains one value per YAML document
 Type error (non-String argument) still raises.
 """.
 -spec 'parseAll:'(binary() | beamtalk_string:t()) -> beamtalk_result:t().
-'parseAll:'({beamtalk_string, YamlStr}) when is_binary(YamlStr) ->
-    %% BT-4173: a String arrives tagged — unwrap to bytes for yamerl.
-    'parseAll:'(YamlStr);
-'parseAll:'(YamlStr) when is_binary(YamlStr) ->
-    parse_all(YamlStr, 'parseAll:', #{});
-'parseAll:'(_) ->
-    Error0 = beamtalk_error:new(type_error, 'Yaml'),
-    Error1 = beamtalk_error:with_selector(Error0, 'parseAll:'),
-    Error2 = beamtalk_error:with_hint(Error1, <<"Argument must be a String">>),
-    beamtalk_error:raise(Error2).
+'parseAll:'(Yaml) ->
+    parse_all(text(Yaml, 'parseAll:'), 'parseAll:', #{}).
 
 -doc """
 Generate a YAML string from a Beamtalk value (flow style).
@@ -145,8 +129,8 @@ that implement `asYaml` are converted via that hook (see the module doc).
         %% BT-4173: generated YAML text answers a String.
         beamtalk_primitive:string_from_binary(generate_flow(Prepared))
     catch
-        error:#{error := #beamtalk_error{}} = E:_ ->
-            error(E);
+        error:#{error := #beamtalk_error{} = Error} = E:_ ->
+            reraise_for(E, Error, 'generate:');
         _:Reason ->
             Error0 = beamtalk_error:new(type_error, 'Yaml'),
             Error1 = beamtalk_error:with_selector(Error0, 'generate:'),
@@ -168,8 +152,8 @@ container layout differs.
         %% BT-4173: generated YAML text answers a String.
         beamtalk_primitive:string_from_binary(generate_block(Prepared))
     catch
-        error:#{error := #beamtalk_error{}} = E:_ ->
-            error(E);
+        error:#{error := #beamtalk_error{} = Error} = E:_ ->
+            reraise_for(E, Error, 'prettyPrint:');
         _:Reason ->
             Error0 = beamtalk_error:new(type_error, 'Yaml'),
             Error1 = beamtalk_error:with_selector(Error0, 'prettyPrint:'),
@@ -177,6 +161,15 @@ container layout differs.
             Error3 = beamtalk_error:with_hint(Error2, <<"Value cannot be converted to YAML">>),
             beamtalk_error:raise(Error3)
     end.
+
+%% Re-raises `Exception`. An error that `Yaml` raised about a value has no
+%% selector yet, so it gets the one the caller sent. An error from an `asYaml`
+%% hook keeps its own.
+-spec reraise_for(map(), #beamtalk_error{}, atom()) -> no_return().
+reraise_for(_Exception, #beamtalk_error{class = 'Yaml', selector = undefined} = Error, Selector) ->
+    beamtalk_error:raise(beamtalk_error:with_selector(Error, Selector));
+reraise_for(Exception, _Error, _Selector) ->
+    error(Exception).
 
 -doc """
 Read a file and parse it as YAML (first document).
@@ -253,6 +246,8 @@ path_detail(Path) ->
         false -> Path
     end.
 
+%% The text of a String argument. From Beamtalk it arrives as its bytes; an
+%% Erlang caller may pass a tagged String, such as the one `generate:` answers.
 text({beamtalk_string, Bin}, _Selector) when is_binary(Bin) ->
     Bin;
 text(Bin, _Selector) when is_binary(Bin) ->
@@ -1827,7 +1822,7 @@ prepare_for_encode(Other, Seen) ->
         {ok, Prepared} ->
             Prepared;
         no_hook ->
-            %% No selector — callers add the correct one via their catch blocks
+            %% No selector: `reraise_for/3` adds the one the caller sent.
             Error0 = beamtalk_error:new(type_error, 'Yaml'),
             Error1 = beamtalk_error:with_details(Error0, #{value => Other}),
             Error2 = beamtalk_error:with_hint(

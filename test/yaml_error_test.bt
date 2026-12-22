@@ -216,3 +216,14 @@ TestCase subclass: YamlErrorTest
       block value
       self fail: "did not raise"
     ] on: Error do: [:e | e]
+
+  // `Yaml`'s own errors about a value name the message the caller sent.
+  testAValueThatCannotBeConvertedNamesTheSelector =>
+    #([:a | a], YamlLoop new, #{"k" => #([:a | a])}, #{#(1) => 2}) do: [:value |
+      generated := self raisedBy: [Yaml generate: value]
+      self assert: generated kind equals: #type_error
+      self assert: generated selector equals: #generate:
+      printed := self raisedBy: [Yaml prettyPrint: value]
+      self assert: printed kind equals: #type_error
+      self assert: printed selector equals: #prettyPrint:
+    ]
