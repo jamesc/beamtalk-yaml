@@ -211,15 +211,21 @@ raises.
     parse_file(text(Path, Selector), Selector, Selector, options(Options, Selector)).
 
 parse_first(YamlStr, Selector, Limits) ->
+    Shape = mapping_shape(Limits),
     Convert = fun
         ([]) -> nil;
-        ([Doc | _]) -> convert_node(Doc, Selector)
+        ([Doc | _]) -> convert_node(Doc, Selector, Shape)
     end,
     beamtalk_result:from_tagged_tuple(parse_yaml_string(YamlStr, Selector, Limits, Convert)).
 
 parse_all(YamlStr, Selector, Limits) ->
-    Convert = fun(Docs) -> [convert_node(Doc, Selector) || Doc <- Docs] end,
+    Shape = mapping_shape(Limits),
+    Convert = fun(Docs) -> [convert_node(Doc, Selector, Shape) || Doc <- Docs] end,
     beamtalk_result:from_tagged_tuple(parse_yaml_string(YamlStr, Selector, Limits, Convert)).
+
+%% What a mapping is answered as.
+mapping_shape(#{orderedMappings := true}) -> ordered;
+mapping_shape(_) -> dictionary.
 
 %% `ParseSelector` is the one errors in the file's text name.
 parse_file(Path, Selector, ParseSelector, Limits) ->
@@ -252,9 +258,11 @@ options(Options, Selector) when is_map(Options) ->
         fun
             ('$beamtalk_class', _, Limits) ->
                 Limits;
-            (uniqueKeys, Value, Limits) when is_boolean(Value) ->
-                Limits#{uniqueKeys => Value};
-            (uniqueKeys = Key, _, _) ->
+            (Key, Value, Limits) when
+                (Key =:= uniqueKeys orelse Key =:= orderedMappings), is_boolean(Value)
+            ->
+                Limits#{Key => Value};
+            (Key, _, _) when Key =:= uniqueKeys; Key =:= orderedMappings ->
                 raise_option_error(type_error, Selector, Key, "must be a Boolean");
             (Key, Value, Limits) when Key =:= timeout; Key =:= maxHeapWords ->
                 case is_integer(Value) andalso Value > 0 of
@@ -268,7 +276,7 @@ options(Options, Selector) when is_map(Options) ->
                     argument_error,
                     Selector,
                     Key,
-                    "is not an option: use #timeout, #maxHeapWords or #uniqueKeys"
+                    "is not an option: use #timeout, #maxHeapWords, #uniqueKeys or #orderedMappings"
                 )
         end,
         #{},
@@ -495,6 +503,7 @@ default_options(TextBytes) ->
     Words = max(?MIN_DEFAULT_HEAP_WORDS, TextBytes * ?HEAP_WORDS_PER_BYTE),
     #{
         uniqueKeys => false,
+        orderedMappings => false,
         timeout => ?BASE_TIMEOUT_MS + TextBytes div ?TIMEOUT_BYTES_PER_MS,
         maxHeapWords => min(Words, ?MAX_DEFAULT_HEAP_WORDS)
     }.
@@ -1008,30 +1017,34 @@ This converter handles all standard YAML types. Unsupported node types
 (anchors, aliases, custom tags) raise a parse_error.
 The Selector parameter is used for error attribution (parse: vs parseAll:).
 """.
--spec convert_node(term(), atom()) -> term().
-convert_node({yamerl_str, _, _, _, Charlist}, Selector) ->
+-spec convert_node(term(), atom(), dictionary | ordered) -> term().
+convert_node({yamerl_str, _, _, _, Charlist}, Selector, _Shape) ->
     %% Strings are returned as charlists in yamerl detailed mode.
     %% Use unicode:characters_to_binary/1 (not list_to_binary/1) to safely
     %% handle codepoints > 255, which list_to_binary/1 would crash on.
     string_node(Charlist, Selector);
-convert_node({yamerl_int, _, _, _, Value}, _Selector) ->
+convert_node({yamerl_int, _, _, _, Value}, _Selector, _Shape) ->
     Value;
-convert_node({yamerl_float, _, _, _, Value}, _Selector) ->
+convert_node({yamerl_float, _, _, _, Value}, _Selector, _Shape) ->
     Value;
-convert_node({yamerl_bool, _, _, _, true}, _Selector) ->
+convert_node({yamerl_bool, _, _, _, true}, _Selector, _Shape) ->
     true;
-convert_node({yamerl_bool, _, _, _, false}, _Selector) ->
+convert_node({yamerl_bool, _, _, _, false}, _Selector, _Shape) ->
     false;
-convert_node({yamerl_null, _, _, _}, _Selector) ->
+convert_node({yamerl_null, _, _, _}, _Selector, _Shape) ->
     nil;
-convert_node({yamerl_seq, _, _, _, Items, _Count}, Selector) ->
-    [convert_node(Item, Selector) || Item <- Items];
-convert_node({yamerl_map, _, _, _, Pairs}, Selector) ->
-    maps:from_list([
-        {convert_node(K, Selector), convert_node(V, Selector)}
+convert_node({yamerl_seq, _, _, _, Items, _Count}, Selector, Shape) ->
+    [convert_node(Item, Selector, Shape) || Item <- Items];
+convert_node({yamerl_map, _, _, _, Pairs}, Selector, Shape) ->
+    Entries = [
+        {convert_node(K, Selector, Shape), convert_node(V, Selector, Shape)}
      || {K, V} <- Pairs
-    ]);
-convert_node(Other, Selector) ->
+    ],
+    case Shape of
+        dictionary -> maps:from_list(Entries);
+        ordered -> ordered_mapping(Entries)
+    end;
+convert_node(Other, Selector, _Shape) ->
     %% Fallback for unsupported node types: anchors, aliases, custom tags.
     %% Log only the node type tag to avoid exposing potentially sensitive values
     %% from YAML files (e.g. API keys, passwords) in log output.
@@ -1045,6 +1058,21 @@ convert_node(Other, Selector) ->
         <<"YAML anchors/aliases and custom tags are not supported">>
     ),
     beamtalk_error:raise(Error3).
+
+%% A `YamlMapping`: the keys in the order they are first written and, as for a
+%% Dictionary, the last value of a repeated one.
+ordered_mapping(Entries) ->
+    {Reversed, Table} = lists:foldl(
+        fun({Key, Value}, {Order, Seen}) ->
+            case Seen of
+                #{Key := _} -> {Order, Seen#{Key := Value}};
+                _ -> {[Key | Order], Seen#{Key => Value}}
+            end
+        end,
+        {[], #{}},
+        Entries
+    ),
+    #{'$beamtalk_class' => 'YamlMapping', order => lists:reverse(Reversed), table => Table}.
 
 -doc """
 Construct a validated String from a yamerl string scalar (BT-4171).

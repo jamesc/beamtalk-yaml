@@ -6,15 +6,21 @@
 /// String, integers become Integer, floats become Float, booleans stay
 /// true/false, and null/~ becomes nil — see `Yaml`'s class comment for the
 /// full mapping.
-type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary
+type YamlValue = Nil | Boolean | Integer | Float | String | List | Dictionary | YamlMapping
 /// The settings of one parse, for `Yaml parse:options:` and its siblings.
 /// Its limits are `#timeout` in milliseconds and `#maxHeapWords`, the heap the parse may hold,
 /// in words of 8 bytes. Both are positive Integers; any other key raises. The
 /// defaults grow with the text: `#timeout` is 2000 plus 1 per KB, and
 /// `#maxHeapWords` is 64 per byte, from 64000000 (about 512 MB) to 256000000.
 /// `#uniqueKeys => true` makes a repeated mapping key an error (default false:
-/// the last value wins).
-type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer, ?#uniqueKeys => Boolean}
+/// the last value wins). `#orderedMappings => true` answers every mapping as a
+/// `YamlMapping`, which keeps the order of its keys, in place of a Dictionary.
+type YamlParseOptions = #{
+  ?#timeout => Integer,
+  ?#maxHeapWords => Integer,
+  ?#uniqueKeys => Boolean,
+  ?#orderedMappings => Boolean
+}
 
 /// Yaml — YAML parsing and generation.
 ///
@@ -63,6 +69,13 @@ type YamlParseOptions = #{?#timeout => Integer, ?#maxHeapWords => Integer, ?#uni
 /// key by mistake is not printed. Keys are the same when they read as the same
 /// value (`a` and `"a"`, but not `1` and `"1"`). Keys that are lists or
 /// mappings are not compared.
+///
+/// ## Key order
+///
+/// A Dictionary has no order. With `#orderedMappings => true` every mapping, at
+/// every depth, is a `YamlMapping`, which reads like a Dictionary and goes
+/// through its entries in file order. A repeated key (without `#uniqueKeys`)
+/// keeps the place of its first entry and the value of its last.
 ///
 /// ## Empty documents
 ///

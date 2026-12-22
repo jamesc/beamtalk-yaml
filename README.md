@@ -69,7 +69,7 @@ of its own with a time limit and a heap limit. `parse:options:`,
 | `#timeout`      | Time limit in milliseconds               |
 | `#maxHeapWords` | Heap the parse may hold, in 8-byte words |
 
-The other option, `#uniqueKeys`, is described under [Duplicate keys](#duplicate-keys).
+The other options are described under [Duplicate keys](#duplicate-keys) and [Key order](#key-order).
 
 By default the time limit is 2000 ms plus 1 ms per KB of text, and the heap limit is 64 words per byte of text, but at least 64 million words (about 512 MB) and at most 256 million (about 2 GB).
 Pass the options to hold untrusted text to tighter limits, or when a valid document answers `timeout` or `memory_limit` (a slow or busy machine, or a file of many megabytes).
@@ -106,6 +106,30 @@ into a key by mistake (`TOKEN=abc`) is not printed. Keys are the same when they
 read as the same value (`a` and `"a"`, `1` and `0x1`, but not `1` and `"1"`).
 Keys that are lists or mappings are not compared.
 
+### Key order
+
+A Dictionary has no order. With `#orderedMappings => true`, every mapping at
+every depth is a `YamlMapping`, which keeps its keys in file order:
+
+```beamtalk
+m := (Yaml parse: "b: 1\na: 2\n" options: #{#orderedMappings => true}) unwrap
+m keys            // => #("b", "a")
+m at: "a"         // => 2
+```
+
+`YamlMapping` reads like a Dictionary (`at:`, `at:ifAbsent:`, `includesKey:`,
+`keys`, `values`, `size`, `isEmpty`, `do:`, `keysAndValuesDo:`), and
+`asDictionary` converts it and every mapping inside it. It is its own class, so
+a mapping can be told from a sequence, and `{}` from `[]`.
+
+- Two are equal only with the same entries in the same order. One is never equal
+  to a Dictionary.
+- A repeated key (without `#uniqueKeys`) keeps the place of its first entry and
+  the value of its last.
+- A block that writes a local variable fails when passed to its
+  `keysAndValuesDo:`; loop over `keys` instead, or use `do:` for the values.
+- `generate:` and `prettyPrint:` write its entries, but not their order.
+
 ### Errors
 
 Text that does not parse answers an error of `kind` `parse_error` whose details
@@ -138,6 +162,7 @@ the line is then the one it had reached. Details also hold yamerl's own
 | Class | Description |
 |-------|-------------|
 | `Yaml` | Class methods for parsing and generating YAML strings |
+| `YamlMapping` | A mapping that keeps the order of its keys |
 
 ## Conformance
 

@@ -11,6 +11,8 @@
 - The option `#uniqueKeys => true` makes a repeated mapping key an error of kind
   `duplicate_key`, listing each repeat with its line and column. By default the
   last value still wins.
+- The option `#orderedMappings => true` answers every mapping as a `YamlMapping`,
+  which keeps its keys in file order. By default a mapping is still a Dictionary.
 - A `parse_error` for YAML text has `line` and `message` details (and `column`
   when known), and its hint starts with the line and message. This includes text
   the parser crashes on.
