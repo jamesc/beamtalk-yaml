@@ -72,6 +72,8 @@ and heap limits of one call (see `run_limited/2`).
 -define(MAX_INITIAL_HEAP_WORDS, 8000000).
 %% The longest an implicit mapping key may be, in characters (YAML 1.2, 7.4.2).
 -define(MAX_IMPLICIT_KEY, 1024).
+%% The yamerl whose parser state `expire_keys/1` knows.
+-define(YAMERL_VERSION, "0.10.0").
 %% The bytes of text fed to yamerl at a time (see `feed_text/2`).
 -define(CHUNK_BYTES, 512).
 %% How far apart the marks of a line are, in characters (see `line_marks/1`).
@@ -677,7 +679,8 @@ construct(YamlStr, Selector, Unique) ->
     %% being fed in chunks, nor does one without a flow collection.
     Chunked =
         byte_size(YamlStr) > ?MAX_IMPLICIT_KEY andalso
-            binary:match(YamlStr, [<<"[">>, <<"{">>]) =/= nomatch,
+            binary:match(YamlStr, [<<"[">>, <<"{">>]) =/= nomatch andalso
+            application:get_key(yamerl, vsn) =:= {ok, ?YAMERL_VERSION},
     case Chunked of
         false ->
             construct(YamlStr, Selector, Unique, fun yamerl_constr:last_chunk/2);
@@ -756,8 +759,9 @@ feed_text(Constr, Last) ->
     yamerl_constr:last_chunk(Constr, Last).
 
 %% Positions in yamerl 0.10.0's `#yamerl_parser{}` and `#impl_key{}`, whose
-%% header cannot be included. If they do not hold what is expected, the parser
-%% is left alone: it is slower then, but reads the same.
+%% header cannot be included. Any other version is fed the text whole: slower,
+%% which fails the tests of long texts, but never wrong. Check these positions
+%% before changing `YAMERL_VERSION`.
 -define(PARSER_CHARS_IDX, 9).
 -define(PARSER_PARENT_COLLS, 20).
 -define(PARSER_CUR_COLL, 21).
