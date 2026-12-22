@@ -1,0 +1,98 @@
+// Copyright 2026 James Casey
+// SPDX-License-Identifier: Apache-2.0
+
+// yamerl crashes when a less indented key follows an empty value that it emits
+// late (an anchored `- &x`, the value in `{x: }`). `Yaml` writes those nodes
+// out as `~` and parses again.
+
+TestCase subclass: YamlEmptyValueTest
+
+  reads: text :: String as: expected =>
+    self assert: (Yaml parse: text) unwrap equals: expected
+
+  testEmptyValueAtTheEndOfAFlowMapping =>
+    self
+      reads: "a:\n  - \{x: }\nb: 1\n"
+      as: #{"a" => #(#{"x" => nil}), "b" => 1}
+    self
+      reads: "a:\n  - \{y: 2, x: }\nb: 1\n"
+      as: #{"a" => #(#{"y" => 2, "x" => nil}), "b" => 1}
+    self
+      reads: "a:\n  - \{x: , y: }\nb: 1\n"
+      as: #{"a" => #(#{"x" => nil, "y" => nil}), "b" => 1}
+    self
+      reads: "p:\n  q:\n    - [r: , \{s: }]\n  t: 1\n"
+      as: #{"p" => #{"q" => #(#(#{"r" => nil}, #{"s" => nil})), "t" => 1}}
+
+  testBareAnchorInAList =>
+    self
+      reads: "a:\n  - &x\nb: 1\n"
+      as: #{"a" => #(nil), "b" => 1}
+    self
+      reads: "a:\n  - &x\nb: *x\n"
+      as: #{"a" => #(nil), "b" => nil}
+    self
+      reads: "a:\n  - - &x # c\n\n# d\nb: 1\n"
+      as: #{"a" => #(#(nil)), "b" => 1}
+    self
+      reads: "- k: &x\n- *x\n"
+      as: #(#{"k" => nil}, nil)
+    self
+      reads: "a:\n  - &x\n  - !!null &y\nb: [*x, *y]\n"
+      as: #{"a" => #(nil, nil), "b" => #(nil, nil)}
+
+  testLineBreaksAndAByteOrderMark =>
+    self reads: "a:\r\n  - &x\r\nb: 1\r\n" as: #{"a" => #(nil), "b" => 1}
+    self reads: (String fromCodePoint: 65279) ++ "a:\r  - &x\rb: 1" as: #{"a" => #(nil), "b" => 1}
+
+  // Text that looks like an empty value inside a string, a comment or a block
+  // scalar is left as it is.
+  testLookalikesAreNotChanged =>
+    self
+      reads: "s: ""\{k: }""\nt: 'a &x'\nu: b &y\nv: c:}\nw: |\n  d &z\n  \{e: }\n# \{f: }\nl:\n  - &x\nm: 1\n"
+      as: #{
+        "s" => "\{k: }",
+        "t" => "a &x",
+        "u" => "b &y",
+        "v" => "c:}",
+        "w" => "d &z\n\{e: }\n",
+        "l" => #(nil),
+        "m" => 1
+      }
+    self
+      reads: "s: ""one\n  [two: ] &x""\nl:\n  - \{x: }\nm: 1\n"
+      as: #{"s" => "one [two: ] &x", "l" => #(#{"x" => nil}), "m" => 1}
+
+  testAllDocumentsAndKeyOrder =>
+    self
+      assert: (Yaml parseAll: "a:\n  - &x\nb: 1\n---\nc:\n  - \{d: }\ne: 2\n") unwrap
+      equals: #(#{"a" => #(nil), "b" => 1}, #{"c" => #(#{"d" => nil}), "e" => 2})
+    (Yaml parse: "z:\n  - &x\na: 1\n" options: #{#orderedMappings => true}) unwrap match: [
+      m :: YamlMapping -> self assert: m keys equals: #("z", "a");
+      other -> self fail: "not a mapping: {other}"
+    ]
+
+  errorOf: result =>
+    result match: [
+      Result ok: v -> self fail: "parsed to {v}";
+      Result error: e -> e
+    ]
+
+  // Columns are those of the text as given, not of the text with `~` added.
+  testDuplicateKeyColumns =>
+    e := self errorOf: (Yaml
+      parse: "a:\n  - \{x: , y: , x: 1, y: 2}\nb: 1\n"
+      options: #{#uniqueKeys => true}
+    )
+    self
+      assert: ((e details at: #duplicates) collect: [:d | #((d at: #key), (d at: #column))])
+      equals: #(#("x", 16), #("y", 22))
+
+  // Shapes that are not written out answer an error that says what to do.
+  testOtherEmptyValuesNameTheWayOut =>
+    #("a:\n  - \{x}\nb: 1\n", "a:\n  - !!str\nb: 1\n", "a:\n  - \{? x}\nb: 1\n") do: [:text |
+      e := self errorOf: (Yaml parse: text)
+      self assert: e kind equals: #parse_error
+      self assert: ((e details at: #message) includesSubstring: "write `null`")
+      self assert: (e details at: #line) equals: 2
+    ]
