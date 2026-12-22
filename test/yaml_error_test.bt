@@ -153,3 +153,66 @@ TestCase subclass: YamlErrorTest
   testDuplicateDetailsShape =>
     e := self unique: "a: 1\na: 2\n"
     self assert: (e details at: #duplicates) equals: #(#{#key => "a", #line => 2, #column => 1})
+
+  testFileErrorHoldsThePathAsGiven =>
+    path := "{System getEnv: "TMPDIR" default: "/tmp"}/yaml_no_such_file_{System uniqueId}.yaml"
+    #(
+      self errorOf: (Yaml parseFile: path),
+      self errorOf: (Yaml parseFile: path options: #{#uniqueKeys => true})
+    )
+      do: [:e |
+        self assert: e kind equals: #parse_error
+        self assert: (e details at: #path) equals: path
+        self assert: (e details at: #path) class equals: String
+        self assert: (e details at: #reason) equals: #enoent
+      ]
+
+  // Every text in the details, at any depth, is a String and not a Binary.
+  // yamerl's own `#reason` is a tuple, which is not walked.
+  assertNoBinaryIn: value =>
+    value match: [
+      d :: Dictionary -> d keysAndValuesDo: [:k :v |
+        self assertNoBinaryIn: k
+        self assertNoBinaryIn: v
+      ];
+      l :: List -> l do: [:v | self assertNoBinaryIn: v];
+      v -> self deny: v class =:= Binary
+    ]
+
+  testEveryTextInTheDetailsIsAString =>
+    path := "{System getEnv: "TMPDIR" default: "/tmp"}/yaml_no_such_file_{System uniqueId}.yaml"
+    long := "- a\n"
+    1 to: 12 do: [:i | long := long ++ long]
+    errors := #(
+      self errorOf: (Yaml parseFile: path),
+      self failure: "a: [x\n",
+      self failure: "a: *nope\n",
+      self failure: "\ta: 1\nb: 2\n",
+      self unique: "a: 1\na: 2\n",
+      self unique: "a: 1\na: 2\nb: [x\n",
+      self failure: "a: >\n  x\n   y\n  z\n",
+      self errorOf: (Yaml parse: long options: #{#maxHeapWords => 1000}),
+      self errorOf: (Yaml parse: long options: #{#timeout => 1}),
+      self raisedBy: [self parseWith: #{#uniqueKeys => "yes"}],
+      self raisedBy: [self parseWith: #{"timeout" => 5}],
+      self raisedBy: [Yaml generate: #{#(1) => 2}]
+    )
+    self
+      assert: (errors collect: [:e | e kind])
+      equals: #(
+        #parse_error, #parse_error, #parse_error, #parse_error, #duplicate_key, #parse_error,
+        #unsupported_construct, #memory_limit, #timeout, #type_error, #argument_error, #type_error
+      )
+    errors do: [:e |
+      self assertNoBinaryIn: e details
+      self assert: e hint class equals: String
+    ]
+
+  // `options` is Dynamic here so that the checker allows the bad keys.
+  parseWith: options => Yaml parse: "a" options: options
+
+  raisedBy: block :: Block =>
+    [
+      block value
+      self fail: "did not raise"
+    ] on: Error do: [:e | e]
