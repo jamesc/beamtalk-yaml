@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+It works on Beamtalk 0.9.0 and 0.10.0, so it sets no `min-beamtalk`. Running
+this package's own property tests needs 0.10.0.
+
+### Changed
+
+- **Breaking: text that was silently read wrongly now raises** an
+  `unsupported_construct` error naming the `feature`, such as a tab before a
+  top-level flow collection. The README lists the constructs.
+- **Breaking: every parse has a time and a memory limit.** Passing one answers an
+  error of kind `timeout` or `memory_limit` instead of `parse_error`, so that
+  unfinished input and nested aliases can no longer hang or exhaust the node. A
+  very large document may need higher limits (see `#timeout` and
+  `#maxHeapWords` below).
+- The `#path` in the details of a `parseFile:` error for an unreadable file is a
+  String, so it compares equal to the path you gave. It was a Binary.
 
 ### Added
 
@@ -19,16 +35,14 @@
 
 ### Fixed
 
+- An anchor on a flow collection is attached to it: `a: &x [1, 2]` then `b: *x`
+  is `#(1, 2)`. `b` was a later value, with no error.
+- The stream `-` is `#(nil)`.
 - The `type_error` that `generate:` or `prettyPrint:` raises for a value with no
   YAML form, or an `asYaml` cycle, names that selector.
 - An empty value before a less indented key no longer fails to parse, as in
   `a:`, `  - &x`, `b: 1` or `a:`, `  - {x: }`, `b: 1`. The shapes that still
   fail there (`{x}`, `- !!str`) say to write the value out.
-- The `#path` in the details of a `parseFile:` error for an unreadable file is a
-  String, so it compares equal to the path you gave. It was a Binary.
-- Parsing is bounded in memory as well as time, including building the value, so
-  nested aliases can no longer exhaust the node's memory. Passing a limit answers
-  an error of kind `timeout` or `memory_limit` instead of `parse_error`.
 - Unfinished input with no final line break (`a: [:`) answers its syntax error at
   once instead of after the time limit. A truncated `%YAML` directive with no
   line break is now an error, as it already was with one.
