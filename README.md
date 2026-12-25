@@ -10,7 +10,7 @@ Add the dependency to your `beamtalk.toml`:
 
 ```toml
 [dependencies]
-yaml = "0.2.1"
+yaml = "0.3.0"
 ```
 
 Then run:
@@ -76,9 +76,6 @@ A file that cannot be read answers a `Result error:` of `kind` `parse_error`, wh
 
 ### Limits
 
-> Not in release 0.2.1 yet: the `options:` methods and the limits below are only in the
-> development version.
-
 yamerl loops forever on some malformed text (`a: [:`), and nested aliases can
 expand a few hundred bytes to gigabytes. Each parse therefore runs in a process
 of its own with a time limit and a heap limit. `parse:options:`,
@@ -114,8 +111,6 @@ text using a flow collection of more than 1024 characters as a mapping key, whic
 
 ### Duplicate keys
 
-> Not in release 0.2.1 yet: `#uniqueKeys` is only in the development version.
-
 YAML requires the keys of a mapping to be unique. For compatibility, parsing
 accepts a repeated key and keeps its last value. Ask for the check with
 `#uniqueKeys => true`, in the same options:
@@ -137,8 +132,6 @@ read as the same value (`a` and `"a"`, `1` and `0x1`, but not `1` and `"1"`).
 Keys that are lists or mappings are not compared.
 
 ### Key order
-
-> Not in release 0.2.1 yet: `#orderedMappings` and `YamlMapping` are only in the development version.
 
 A Dictionary has no order. With `#orderedMappings => true`, every mapping at
 every depth is a `YamlMapping`, which keeps its keys in file order:
